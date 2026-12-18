@@ -1,0 +1,25 @@
+[package]
+name = "examplate"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","signal"] }
+sqlx = { version = "0.8", default-features = false, features = ["sqlite","runtime-tokio","migrate","macros"] }
+include_dir = "0.7"
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+getrandom = "0.4"
+sha2 = "0.10"
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
+calamine = "0.31"
+rust_xlsxwriter = "0.92"
+zip = { version="4.6",default-features=false }
+
+libsqlite3-sys = "0.30"
+tempfile = "3"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,8 @@
+*
+!runner.py
+!contract
+contract/*
+!contract/package.json
+!contract/package-lock.json
+!contract/check.cjs
+!contract/hardhat.config.cjs

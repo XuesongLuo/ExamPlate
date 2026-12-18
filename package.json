@@ -1,0 +1,14 @@
+{
+  "name": "examplate-dev",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node tests/smoke.mjs --recovery --publishing --marking",
+    "test:judge": "node tests/judge.mjs",
+    "test:browser": "playwright install chromium"
+  },
+  "devDependencies": {
+    "jszip": "3.10.1",
+    "playwright": "1.62.1"
+  }
+}

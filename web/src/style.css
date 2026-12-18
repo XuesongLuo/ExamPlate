@@ -1,0 +1,15 @@
+
+body { margin:0; font:16px/1.65 "Microsoft YaHei",sans-serif; color:#142e42; background:#f3f6f9 }
+header { background:white; display:flex; justify-content:space-between; align-items:center; padding:18px 6vw; border-bottom:1px solid #dde5ed }
+strong { font-size:20px }
+.logo, button { color:white; background:#126657; padding:6px 11px; border-radius:8px }
+main { width:min(1060px,90%); margin:5vh auto }
+small, b { color:#126657; letter-spacing:.08em }
+h1 { font-size:36px; margin:6px 0 22px }
+section { background:white; padding:clamp(20px,5vw,40px); border:1px solid #dde5ed; border-radius:18px }
+dl { border-block:1px solid #e4eaf0; padding-bottom:20px }
+dt,p { color:#506476; margin-top:18px }
+dt { font-size:14px }
+dd { margin:4px 0; overflow-wrap:anywhere; font-family:Consolas,monospace }
+button { border:0; font:inherit; padding:9px 22px; cursor:pointer; margin-top:10px }
+button:hover { background:#104d42 }

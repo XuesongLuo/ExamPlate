@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>机房考试系统 · 教师操作手册</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f7;color:#183341;font:16px/1.8 "Microsoft YaHei",system-ui,sans-serif}main{max-width:920px;margin:auto;padding:28px 22px 80px}header{padding:35px 38px;background:#0e514b;color:white;border-radius:20px}header p{margin:0;color:#def3ed}h1{font-size:34px;margin:6px 0 16px;line-height:1.3}h2{font-size:23px;color:#0e514b;margin:0 0 12px}h3{margin-bottom:4px}nav{display:flex;flex-wrap:wrap;gap:16px;margin:20px 0}a{color:#075f58;text-underline-offset:4px}section{padding:28px 34px;margin:16px 0;background:white;border-radius:16px;border:1px solid #d9e4e6}pre,aside{padding:14px;background:#eaf4f1;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}pre{font:15px/1.7 Consolas,monospace}aside{background:#fff3d8;color:#76470e}li{margin:7px 0}ol,ul{padding-left:1.5em}table{border-collapse:collapse;width:100%}td,th{padding:10px;text-align:left;vertical-align:top;border-bottom:1px solid #d8e3e8}th{color:#136158}td:first-child{width:28%;font-weight:bold}code{font-family:Consolas,monospace;overflow-wrap:anywhere}input{accent-color:#126657}label{display:block;margin:8px 0}small{letter-spacing:2px}
+@media print{main{max-width:none;padding:0}body{background:white;font-size:11pt}nav{display:none}header,section{color:#183341;background:white;padding:8px;border:0}header p{color:#183341}h2,h3{break-after:avoid}tr,li,pre,aside{break-inside:avoid}a{color:inherit}}
+</style>
+</head>
+<body><main>
+<header><small>EXAMPLATE　/　WINDOWS x64</small><h1>机房考试系统 · 教师操作手册</h1><p>先完成模拟开考、还原与收卷演练，再安排正式考试。此版本尚待全新机房电脑和真实局域网验收。</p></header>
+<nav><a href="#start">部署</a><a href="#prepare">出卷</a><a href="#watch">监考</a><a href="#mark">阅卷</a><a href="#backup">备份恢复</a><a href="#trouble">故障处理</a><a href="#check">考前核对</a></nav>
+<section id="start"><h2>01　启动教师机</h2>
+<p>先解压整个压缩包。将 examplate.exe 放在教师机可写、重启后不会被还原的本地磁盘。无需安装数据库、Rust、Node.js 或学生端软件。考试期间保留控制台窗口。</p>
+<h3>单机演练</h3><p>双击 EXE，首次启动会在程序旁生成 data 目录。教师打开 <a href="http://127.0.0.1:8080/">http://127.0.0.1:8080/</a>，同一台机器另开一个浏览器访问 <a href="http://127.0.0.1:8081/">http://127.0.0.1:8081/</a>。默认仅本机可以访问。</p>
+<h3>机房局域网</h3>
+<ol><li>在教师机运行 <code>ipconfig</code>，查看连接机房交换机的网卡 IPv4 地址。使用多网卡时，选学生电脑可到达的那一块。</li>
+<li>在 EXE 所在文件夹打开 PowerShell。把下列示例中的数据目录、地址、备份目录换成实际值。备份目录优先选独立介质。</li></ol>
+<pre>.\examplate.exe "D:\考试数据" 192.168.1.10 "E:\考试备份"</pre>
+<p>教师仍使用 127.0.0.1:8080。在监考页检查数据路径和磁盘空间，点击「复制地址」，把学生入口发给班级，例如 <code>http://192.168.1.10:8081/</code>。学生只需 Edge 或 Chrome。请先从另一台学生机测试访问。</p>
+<aside>三项身份信息不能防止冒名，局域网使用明文 HTTP。仅在受管理的隔离网络内使用。请勿向公网开放端口。每次重启都要使用相同的启动参数，尤其要核对数据目录。</aside>
+</section>
+<section id="prepare"><h2>02　录题、组卷和开考</h2>
+<ol><li>教师在「题库」手工录题，或在「导入」选择试题或学生名单并下载模板。学号按文本填写，保留前导零。选择文件后先看预览，按行号修正后重新选择，点击「确认导入」才会写入。</li>
+<li>单选和多选都填四个不同选项，答案分别如 A 和 A,C。判断题填对或错。每题分值最多两位小数。一个场次内学号须唯一。每次 XLSX 不超过 5 MB，每表最多 2,000 条，预览数据不超过 4 MB。</li>
+<li>在「组卷」填写标题，选入题目，调整顺序与分值，核对总分和学生视角预览。保存后试卷内容固定，需要改题时请重新组卷。</li>
+<li>在「考试」选择试卷、时长、班级和登记方式。班级可用逗号分隔。选择名单后班级、学号、姓名须全部匹配。创建草稿，核对后先「发布试卷」，再「开始考试」。倒计时从教师点击开考时开始。</li></ol>
+<h3>编程与 Solidity 项目</h3>
+<p>题型选编程，勾选「使用代码模板、离线编辑器和分项评分」。补全题可用 <code>{{blank_1}}</code>、<code>{{blank_2}}</code> 等唯一空位。改错题填写原始程序。多文件项目选「载入五文件样例」，或批量读取 .sol 后逐个核对路径、权限、默认打开文件。至少一个文件可编辑，只指定一个默认文件。支持最多 64 个文件，每个不超过 256 KiB。</p>
+<p>Excel 可通过题号关联「评分项」和「项目文件」。权限填只读或可编辑，默认打开填是或否。评分来源填人工。评分项合计须与卷面分值一致。检查单行 import 和本地依赖后再发布。考中只提供离线编辑与交卷，教师机不执行学生程序。</p>
+</section>
+<section id="watch"><h2>03　监考、换机和收卷</h2>
+<p>学生刷新场次，选择正确的考试与班级，输入学号、姓名。提醒学生记下场次编号。监考页可按场次和班级筛选。心跳表示连接状态，最后保存时间才表示教师机收到答案的时间。</p>
+<aside>只保证恢复教师机已经确认的内容。在教师端「监考 → 答案自动保存」选择 5、10、15、20 或 30 秒，点击「应用间隔」。设置适用于全部场次，重启后保留，在线学生通过心跳更新。默认每约 5 秒同步，停顿 800 毫秒也触发。机械硬盘或虚拟机可先试 15 秒，长间隔会合并输入停顿，增加意外还原时丢失未同步内容的风险。切题、选择、标记、立即保存和交卷仍即时发送。最后 30 秒恢复 5 秒档。此设置不改变心跳和数据库备份频率。看到未同步提示时，保持原页面并尽快恢复网络。清除浏览器数据或还原电脑会丢失仅在本地的修改。</aside>
+<h3>换机</h3><p>新设备填入相同资料。原会话在线时，先核对学生身份及新屏幕申请编号，再在监考页批准。申请有效期 5 分钟，批准后旧设备失效。原会话离线满 30 秒后，新设备可凭匹配资料恢复。检查题号、标记、答案、项目文件和剩余时间。</p>
+<h3>交卷</h3><p>学生点击交卷核对未答题和同步状态。看到回执编号才表示已交卷。丢失页面后可在登记页通过「查询已结束场次回执」输入场次编号和登记资料。到时按服务器已确认的内容收卷。提前结束时，在监考页选中场次，检查全场未交数量并二次确认。提前结束不可撤销。</p>
+</section>
+<section id="mark"><h2>04　阅卷与归档</h2>
+<p>在「阅卷」选择场次、题号和班级。单选、判断自动计分，多选须选项集合完全一致。主观题逐项给分，零分明确录入。可保存草稿、标记复核或确认并下一份。已确认后改分需填写原因。出现版本冲突时先记录草稿，再重新读取并核对。</p>
+<p>项目题可切换原稿、学生源码和差异视图，按文件和行号批注。同一个跨文件评分项只计一次。未确认项不计为零分。成绩 XLSX 包含汇总、分项和评语，个人及全场 ZIP 包含源码、答卷和评分。导出文件含学生信息，请妥善保管。</p>
+<p>全部确认后导出成绩和答卷，再点「立即备份」并核对时间。成绩表与答卷 ZIP 不能用来恢复考试服务。</p>
+</section>
+<section id="backup"><h2>05　备份与恢复</h2>
+<p>默认备份在数据目录内的 backups 文件夹。同盘快照不能防止整盘损坏。使用第三个启动参数指定独立介质，先做一次手动备份验证。服务在开考或重启、进行中每约 5 分钟、场次结束后保存快照。请勿只复制运行中的 exam.db。</p>
+<p>每个快照由一个 exam- 开头的子目录保存，其中数据库和 manifest.json 必须一起保留。系统核对 SQLite 完整性、外键、场次和答卷等数量、样本摘要，并记录 SHA-256。保管好备份，限制访问。核对时间、空间和告警，系统不会自动删除历史快照。</p>
+<h3>优先重启原库</h3><p>程序中断时先使用原启动命令和原目录重开，检查考试和答卷。未到时可继续，已到时会补收。只有原库不可用或需要演练时才恢复快照，快照之后的修改不会出现在副本里。</p>
+<h3>原服务可用</h3><ol><li>在「备份」核对快照时间、数量和样本摘要。点击「校验并恢复副本」，确认后系统在原数据目录旁新建 restored- 开头的目录。运行中的服务仍使用原库。</li><li>保留原目录，核对副本信息。确需切换时先停止原服务，使用新目录和原来的机房网卡、备份目录启动。先在本机核对一份样本答卷，再开放给学生。不要同时运行两份服务。</li></ol>
+<h3>原服务无法启动</h3><p>关闭原程序。以下第一条命令按实际路径填写快照文件夹和全新目标目录，目标上级必须存在。第二条命令仅在核对还原结果后执行。</p>
+<pre>.\examplate.exe --restore "E:\考试备份\exam-实际快照编号" "D:\恢复演练01"
+.\examplate.exe "D:\恢复演练01" 192.168.1.10 "E:\考试备份"</pre>
+<aside>恢复不会覆盖旧目录。校验失败时请保留原件，检查数据库与清单是否配套，必要时选择更早的快照。恢复历史快照会回到当时的会话状态，重新开放前请核对学生身份和换机情况。</aside>
+</section>
+<section id="trouble"><h2>06　现场故障速查</h2>
+<table><thead><tr><th>现象</th><th>处理步骤</th></tr></thead><tbody>
+<tr><td>端口冲突或重复启动</td><td>检查是否已有考试服务，优先使用现有服务。核对 8080、8081 端口和指定 IPv4。不要强行结束未知进程。</td></tr>
+<tr><td>学生无法访问</td><td>确认学生没有使用 127.0.0.1。检查网卡地址及同网段连通性，由机房管理员核对仅限机房网段的入站规则。</td></tr>
+<tr><td>备份失败</td><td>保留原服务，检查独立介质是否连接、剩余空间和写入权限，点击立即备份。确认生成新时间的快照。</td></tr>
+<tr><td>答题保存失败</td><td>请学生保留页面，暂缓换机。检查教师机磁盘、数据库权限和网络，恢复后逐一确认同步状态。不得删除现用数据库及其关联文件。</td></tr>
+<tr><td>启动后数据为空</td><td>先暂停登记。检查控制台和监考页的数据路径。整个目录丢失或路径拼错时，新目录会被当作首次启动。请返回原目录或恢复到另一个新目录。</td></tr>
+</tbody></table>
+</section>
+<section id="check"><h2>07　考前核对单</h2>
+<p>可打印本页留档。网页勾选状态不会保存。</p>
+<label><input type="checkbox"> 已确认非还原数据盘、独立备份介质、时间和可用空间。</label>
+<label><input type="checkbox"> 已在断开互联网的机房用独立学生机访问，完成登记至导出。</label>
+<label><input type="checkbox"> 已输入含中文、空行和缩进的代码并确认保存，在真实还原机重启后恢复，未重置倒计时。</label>
+<label><input type="checkbox"> 已用模拟场次试过断网补传、换机审批、自动收卷和从新目录恢复。</label>
+<label><input type="checkbox"> 已完成目标人数的实际局域网压测，并检查导出内容及回执数量。</label>
+<label><input type="checkbox"> 已核对本次试卷、时长、班级、名单、总分及评分项，开考前快照已保存。</label>
+<p>机房 __________　日期 __________　核对人 __________</p>
+</section></main></body></html>

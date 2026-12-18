@@ -1,0 +1,30 @@
+* { box-sizing:border-box }
+section { margin-bottom:18px; padding:26px; overflow:auto }
+button:disabled { opacity:.55; cursor:default }
+.line,nav { display:flex; gap:14px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+nav { justify-content:flex-start; margin-bottom:18px }
+table { width:100%; text-align:left; margin-top:18px; border-collapse:collapse }
+td,th { padding:12px 6px; border-top:1px solid #e4eaf0 }
+.warn { color:#a43e16 }
+label { display:block; margin:14px 0 }
+input,textarea { display:block; padding:12px; font:inherit; border:1px solid #bac9d7; border-radius:8px; width:100%; margin-top:5px }
+textarea,pre { background:#f7f9fc; font:16px/1.6 Consolas,monospace; tab-size:4 }
+pre { padding:12px; white-space:pre-wrap; overflow-wrap:anywhere }
+input:focus,textarea:focus { outline:2px solid #126657 }
+button.alt { background:#e5eeef; color:#154d4a }
+button.alt:hover { background:#cce3e0 }
+form { max-width:500px; margin:auto }
+.clock { font: bold 24px Consolas,monospace }
+h2 { margin:0 }
+header { gap:12px; flex-wrap:wrap }
+select { display:block; width:100%; padding:12px; font:inherit; border:1px solid #bac9d7; border-radius:8px; background:white; margin-top:5px }
+nav select { width:auto }
+.choice { display:block; width:100%; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere }
+button:disabled { cursor:not-allowed }
+
+input[type=checkbox],input[type=radio]{width:auto;display:inline;margin-right:8px;accent-color:#126657}
+main:has(.project),main:has(.review){width:min(1580px,96%)}
+.monaco-editor button{margin:0;padding:0;border-radius:0}
+.monaco-editor textarea{margin:0;padding:0;border:none;outline:none}
+.monaco-editor .inputarea:focus{outline:none}
+header{position:sticky;top:0;z-index:10}

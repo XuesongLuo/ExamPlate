@@ -1,0 +1,122 @@
+{
+  "version": "0457577b0a1537a148534abe10998121e62f83f02b2e98b2c4c92479a3ff00af",
+  "os": "10.0.26300",
+  "cpu": "13th Gen Intel(R) Core(TM) i7-13700KF",
+  "threads": 24,
+  "ram": 34130448384,
+  "network": "127.0.0.1",
+  "node": "v24.20.0",
+  "start": "2026-12-18T15:10:37.055Z",
+  "users": 250,
+  "entry": 2500,
+  "rounds": 3,
+  "interval": 5000,
+  "bytes": 10240,
+  "counts": {
+    "join": {
+      "requests": 250,
+      "p50": 13,
+      "p95": 25,
+      "p99": 28,
+      "max": 28
+    },
+    "save": {
+      "requests": 750,
+      "p50": 17,
+      "p95": 20,
+      "p99": 21,
+      "max": 29
+    },
+    "heartbeat": {
+      "requests": 750,
+      "p50": 18,
+      "p95": 20,
+      "p99": 21,
+      "max": 30
+    },
+    "submit": {
+      "requests": 250,
+      "p50": 19,
+      "p95": 21,
+      "p99": 26,
+      "max": 29
+    },
+    "burst": {
+      "requests": 250,
+      "p50": 337,
+      "p95": 568,
+      "p99": 585,
+      "max": 589
+    },
+    "reconnect": {
+      "requests": 250,
+      "p50": 285,
+      "p95": 503,
+      "p99": 520,
+      "max": 524
+    }
+  },
+  "errors": [],
+  "errorCount": 0,
+  "joinDuration": 2506.3291,
+  "phase": "complete",
+  "updated": "2026-12-18T15:11:13.246Z",
+  "completed": 3,
+  "backups": 1,
+  "duration": 15000.9278,
+  "submitDuration": 9785.551700000004,
+  "mismatches": [],
+  "distinctReceipts": 250,
+  "db": {
+    "attempts": 250,
+    "receipts": 250,
+    "mutations": 1500,
+    "snapshots": 500
+  },
+  "files": {
+    "exam.db": 6475776,
+    "exam.db-wal": 4169472,
+    "exam.db-shm": 32768
+  },
+  "snapshots": [
+    {
+      "at": 1797606671,
+      "reason": "考试结束",
+      "counts": {
+        "answers": 250,
+        "attempts": 250,
+        "exams": 1,
+        "grades": 500,
+        "receipts": 250,
+        "sample": "d000783b4ae821b8e8f26bf8d7d3514d02e44c43ea2144824429798974332e87"
+      }
+    },
+    {
+      "at": 1797606655,
+      "reason": "手动备份",
+      "counts": {
+        "answers": 250,
+        "attempts": 250,
+        "exams": 1,
+        "grades": 0,
+        "receipts": 0,
+        "sample": "8cbba2d02081428d454c1639f5e6ca61c7c1a8248ad2cc7c92403f690d5e9a61"
+      }
+    },
+    {
+      "at": 1797606638,
+      "reason": "开考或重启",
+      "counts": {
+        "answers": 0,
+        "attempts": 99,
+        "exams": 1,
+        "grades": 0,
+        "receipts": 0,
+        "sample": null
+      }
+    }
+  ],
+  "backupError": null,
+  "errorRate": 0,
+  "latencyPassed": true
+}
