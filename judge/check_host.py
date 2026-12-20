@@ -2,7 +2,7 @@
 import sys
 import re
 import os
-from worker import run_case
+from worker import CleanupError, run_case
 
 if __name__ != "__main__":
     raise SystemExit("仅供命令行验收")
@@ -19,7 +19,10 @@ for language, sample, status, expected in [
     ("Python", "import os; print(os.path.exists('flag'))", "ok", "False"),
     ("Python", "import os; print(os.listdir('/sys/class/net'))", "ok", "['lo']"),
 ]:
-    result = run_case(dict(packet, language=language), sample, "")
+    try:
+        result = run_case(dict(packet, language=language), sample, "")
+    except CleanupError as exc:
+        sys.exit(f"容器清理未确认，请检查 {exc}")
     print(language, status, result["status"])
     if result["status"] != status or result.get("output", "").strip() != expected:
         sys.exit("隔离验收未通过，请检查资源限制和实际返回状态")

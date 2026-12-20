@@ -12,7 +12,7 @@ use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Failure>;
-struct Failure(u16, &'static str, &'static str);
+pub(crate) struct Failure(u16, &'static str, &'static str);
 const DATABASE: Failure = Failure(503, "storage", "教师机暂时无法保存，请联系老师");
 const INVALID: Failure = Failure(422, "invalid", "数据不符合要求，请检查输入");
 const AUTH: Failure = Failure(401, "session", "会话已失效，请重新登记");
@@ -505,18 +505,20 @@ struct Row {
     saved_at: Option<i64>,
     request_id: Option<i64>,
 }
-async fn monitor(State(pool): State<SqlitePool>) -> Result<Json<Value>> {
+pub(crate) async fn monitor(State(pool): State<SqlitePool>) -> Result<Json<Value>> {
     let t = now();
     let rows:Vec<Row>=sqlx::query_as("SELECT a.*,e.title,r.id AS request_id,s.method,(SELECT count(*) FROM answers b WHERE b.attempt_id=a.id AND b.answered=1) answered FROM attempts a JOIN exams e ON e.id=a.exam_id LEFT JOIN receipts s ON s.attempt_id=a.id LEFT JOIN takeovers r ON r.attempt_id=a.id AND r.requested>? AND s.number IS NULL WHERE e.status IN ('running','ended') ORDER BY a.id,r.id")
  .bind(t-300).fetch_all(&pool).await?;
-    let exams: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id,title,status FROM exams WHERE status IN ('running','ended') ORDER BY id DESC",
+    let exams: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT id,title,status,ends_at FROM exams WHERE status IN ('running','ended') ORDER BY id DESC",
     )
     .fetch_all(&pool)
     .await?;
     let exams: Vec<_> = exams
         .iter()
-        .map(|(id, title, status)| json!({"id":id,"title":title,"status":status}))
+        .map(
+            |(id, title, status, end)| json!({"id":id,"title":title,"status":status,"ends_at":end}),
+        )
         .collect();
     let seconds: i64 = sqlx::query_scalar("SELECT seconds FROM save_policy")
         .fetch_one(&pool)

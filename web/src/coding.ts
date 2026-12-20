@@ -29,3 +29,53 @@ export function filled(c:Code,value:string){
  const pieces=JSON.parse(value)
  return c.template.replace(/\{\{(blank_\d+)\}\}/g,(_,key)=>pieces[key]??'')
 }
+
+
+const encoder=new TextEncoder()
+const bytes=(value:string)=>encoder.encode(value).byteLength
+// Leave space for request metadata below the server's 8 MiB JSON limit.
+const budget=8*1024*1024-4096
+type Pending={item_id:string,value:string,flagged:boolean}
+export function planSave(pending:Pending[],items:{id:string,coding?:Code}[],base:Pending[]){
+ const issues:{id:string,message:string,file?:string}[]=[]
+ const eligible:Pending[]=[]
+ let remaining=budget
+ for(const a of pending){
+  const id=a.item_id,c=items.find(i=>i.id===id)?.coding
+  const before=base.find(x=>x.item_id===id)!.value
+  const data=wire(c,a.value,before)
+  const oversized=(text:string)=>bytes(text)>262144
+  if(c?.mode==='多文件项目'){
+   const bad=(data as Project).files.find(f=>oversized(f.source))
+   if(bad){
+    issues.push({id,file:bad.file_id,message:c.files.find(f=>f.file_id===bad.file_id)!.path+' 超过 256 KiB'})
+    continue
+   }
+  }else if(c?.mode==='程序补全'){
+   const bad=Object.entries(data as Record<string,string>).find(([,text])=>oversized(text))
+   if(bad){issues.push({id,message:bad[0]+' 超过 256 KiB'});continue}
+  }else if(oversized(a.value)){issues.push({id,message:'答案超过 256 KiB'});continue}
+  const size=bytes(JSON.stringify({...a,value:data}))+1
+  if(size>budget&&c?.mode==='多文件项目'){
+   // Cap only the transmitted delta. The base must represent exactly the
+   // files the server acknowledged, leaving all later edits dirty.
+   if(eligible.length)continue
+   const project=data as Project
+   let room=budget-bytes(JSON.stringify({...a,value:{...project,files:[]}}))-1
+   const merged=new Map((JSON.parse(before) as Project).files.map(f=>[f.file_id,f]))
+   for(const f of project.files){
+    room-=bytes(JSON.stringify(f))+1
+    if(room<0)break
+    merged.set(f.file_id,f)
+   }
+   eligible.push({...a,value:JSON.stringify({...project,files:[...merged.values()]})})
+   remaining=0
+  }else if(size>budget){
+   issues.push({id,message:'本题修改量超过单次保存上限，请减少内容'})
+  }else if(size<=remaining&&eligible.length<5){
+   eligible.push(a)
+   remaining-=size
+  }
+ }
+ return {issues,eligible}
+}

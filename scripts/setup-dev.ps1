@@ -21,5 +21,6 @@ try {
     } finally {Pop-Location}
     cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked
     if ($LASTEXITCODE -ne 0) {throw 'Rust build failed'}
-    Write-Host 'Ready: target/debug/examplate.exe'
+    Copy-Item -LiteralPath 'target/debug/examplate.exe' -Destination 'target/debug/ExamJudge.exe' -Force
+    Write-Host 'Ready: target/debug/examplate.exe, target/debug/ExamJudge.exe'
 } finally {Pop-Location}

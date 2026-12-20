@@ -1,4 +1,7 @@
 export interface Status {
+  studio?: boolean
+  exam_judge?: boolean
+  portable?: boolean
   csrf?: string
   data_dir?: string
   student_url?: string

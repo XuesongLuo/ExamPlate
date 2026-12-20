@@ -49,7 +49,7 @@ function blank(key:string,e:Event){
  </div>
  <div v-else-if="config.mode==='多文件项目'" class="project">
   <aside><b>项目文件</b>
-   <button v-for="f in config.files" :key="f.file_id" :class="{alt:f!==active}" @click="open(f.file_id)">{{f.editable?'':'🔒 '}}{{f.path}}{{pending(f.file_id)?' ●':''}}</button>
+   <button v-for="f in config.files" :key="f.file_id" :class="{alt:f!==active}" :title="f.path" @click="open(f.file_id)"><span v-if="f.path.includes('/')">{{f.path.slice(0,f.path.lastIndexOf('/')+1)}}</span>{{f.editable?'':'🔒 '}}{{f.path.split('/').pop()}}{{pending(f.file_id)?' ●':''}}</button>
   </aside>
   <div style="min-width:0">
    <span v-for="id in project.open_file_ids" :key="id">
@@ -68,6 +68,7 @@ function blank(key:string,e:Event){
 <style scoped>
 .project{display:grid;grid-template-columns:minmax(152px,22%) minmax(0,1fr);gap:12px}
 .project button{font-size:14px;padding:7px}
+aside button span{display:block;font-size:11px;opacity:.8}
 aside button{display:block;width:100%;text-align:left;overflow-wrap:anywhere}
 @media(max-width:720px){.project{display:block}}
 </style>

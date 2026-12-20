@@ -6,10 +6,9 @@ export type Draft={revision:number,base:Sheet,local:Sheet,batch?:Batch}
 export function changes(base:Sheet,local:Sheet){
   return local.answers.filter((a,i)=>a.value!==base.answers[i].value || a.flagged!==base.answers[i].flagged)
 }
-export function prepare(d:Draft){
+export function prepare(d:Draft,eligible=changes(d.base,d.local)){
   if(d.batch) return d.batch
-  // Bound the encoded request even if many large answers were edited offline.
-  const diff=changes(d.base,d.local).slice(0,5)
+  const diff=eligible.slice(0,5)
   if(!diff.length && d.base.current_item_id===d.local.current_item_id) return
   d.batch={request_id:randomId(),base_revision:d.revision,current_item_id:d.local.current_item_id,changes:diff.map(a=>({...a}))}
   return d.batch

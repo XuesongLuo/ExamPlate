@@ -1,3 +1,6 @@
+import {readFileSync,writeFileSync} from 'node:fs'
+import {DatabaseSync} from 'node:sqlite'
+import Zip from 'jszip'
 import {strict as assert} from 'node:assert'
 import {createRequire} from 'node:module'
 import {join} from 'node:path'
@@ -35,6 +38,9 @@ try{
  await assert.rejects(create)
  config.cases[1].points=100
  const {id}=await create()
+ const alternative=await admin('papers',{title:'替换卷',items})
+ await assert.rejects(admin('exams/'+exam+'/edit',{title:'替换卷测试',paper_id:alternative.id,classes:['测试班'],minutes:30,revision:0}),/已配置判题用例/)
+ assert.equal((await admin('library')).exams[0].paper_id,paper.id)
  const url='judge/'+id,op=(op,d={})=>admin(url,{op,...d})
  await assert.rejects(op('queue'))
  await op('pause')
@@ -49,6 +55,10 @@ try{
  const latest=async()=> (await admin(url)).jobs[0]
  await op('retry',{job:(await latest()).id})
  const ref=await op('dispatch')
+ const incomplete=rows(ref)
+ delete incomplete[0].results[1].output
+ await assert.rejects(op('import',{rows:incomplete}),/成功用例缺少输出/)
+ assert.equal((await latest()).state,'已派发')
  await op('import',{rows:rows(ref)})
  await assert.rejects(op('import',{rows:rows(ref)}))
  await admin('exams/'+exam+'/publish',{})
@@ -73,7 +83,12 @@ try{
   await op('import',{rows:rows(p,wrong,status)})
   return latest()
  }
- const fault=await send(-1,'system')
+ const interrupted=rows(await op('dispatch'))
+ interrupted[0].results[2]={status:'system',detail:'容器清理未确认，请检查判题机'}
+ interrupted[0].results[3]={status:'system',detail:'本批已停止，检查判题机后重试'}
+ await op('import',{rows:interrupted})
+ const fault=await latest()
+ assert.equal(fault.details[2].detail,'容器清理未确认，请检查判题机')
  assert.equal(fault.state,'待重试')
  assert.equal(fault.scores,null)
  const ai=j=>admin('judge/ai/'+j.id,{})
@@ -148,6 +163,35 @@ try{
  await assert.rejects(op('dispatch'))
  assert.equal((await admin(url)).jobs.length,8)
  assert.equal(calls.length,mockAI?2:0)
+ if(process.argv.includes('--archive')){
+  const join=await fetch(student+'/api/join',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({exam_id:exam,student_no:'0002',class_name:'测试班',name:'模拟乙'})})
+  const secondHeaders={'content-type':'application/json',cookie:join.headers.get('set-cookie').split(';')[0]}
+  secondHeaders['x-session-tag']=(await (await fetch(student+'/api/attempt',{headers:secondHeaders})).json()).session_tag
+  const response=await fetch(student+'/api/submit',{method:'POST',headers:secondHeaders,body:JSON.stringify({base_revision:0,request_id:crypto.randomUUID(),current_item_id:'Q01',changes:[{item_id:'Q01',value:'class Main { int value2; }',flagged:false}]})})
+  assert.equal(response.status,200)
+ }
+ await admin('exams/'+exam+'/end',{unsubmitted:0})
+ const out=await admin('exams/'+exam+'/examzip',{})
+ const packed=await Zip.loadAsync(readFileSync(out.target),{checkCRC32:true})
+ const path=join(root,'核对用例.db')
+ writeFileSync(path,await packed.file('review.db').async('nodebuffer'))
+ const db=new DatabaseSync(path,{readOnly:true})
+ try{
+  assert.equal(out.manifest.exam.case_versions,2)
+  const row=db.prepare('SELECT config FROM judge_versions WHERE id=?').get(id)
+  assert.equal(JSON.parse(row.config).cases[1].expected,'SECRET1')
+  assert.equal(db.prepare('SELECT count(*) n FROM judge_jobs WHERE token IS NOT NULL').get().n,0)
+  assert.match(db.prepare('SELECT private_json FROM exam_items').get().private_json,/私有答案/)
+  assert.match(db.prepare('SELECT value FROM snapshots').get().value,/int value/)
+ }finally{db.close()}
+ if(process.argv.includes('--archive')){
+  await admin('judge/'+(id+1),{op:'pause'})
+  const other=await admin('exams/'+exam+'/examzip',{})
+  await app.stop();app=null
+  const {checkArchive}=await import('./archive-results.mjs')
+  await checkArchive(root,out.target,other.target,exam,config,mockAI)
+ }
+ console.log('考试包内编程源码、私有答案、用例版本与任务令牌清理通过')
  console.log('版本冻结、参考验证、越权拒绝、重发撤回、故障无分、4/5 与 3/5、确认分保护、导出及浏览器显示通过')
 }finally{
  mock?.close()

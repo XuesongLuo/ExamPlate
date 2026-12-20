@@ -1,0 +1,80 @@
+import {strict as assert} from 'node:assert'
+import {mkdirSync} from 'node:fs'
+import {chromium} from 'playwright'
+import {temp,clear,start,teacher,student} from './fixture.mjs'
+import {join} from 'node:path'
+const root=temp(),dir='target/layout/',log=console.log
+mkdirSync(dir,{recursive:true})
+let a,b
+try{
+ a=await start(root,join(root,'模拟考试'),join(root,'模拟备份'))
+ const api=a.admin
+ const files=['Base','Interface','Student','Task','Reward'].map((x,i)=>({path:'contracts/'+x+'.sol',source:'contract '+x+' {\n    // 完成函数\n}',editable:i>1,default_open:i===2}))
+ const coding={mode:'多文件项目',language:'Solidity',version:'0.8.20',rubric:[{name:'功能实现',points:1000,guide:'核对功能',public:true}],files}
+ for(let i=1;i<=50;i++)await api('questions',{cells:['A'+i,'程序设计',i===1?'编程':'简答',i===1?'完成以下智能合约的积分管理功能。':'第'+i+'题 简述程序执行过程。','','','','','示例','10',''],enabled:i!==50,update:false,coding:i===1?coding:null})
+ b=await chromium.launch({executablePath:process.env.CHROME_EXE})
+ const page=async url=>{const p=await b.newPage({viewport:{width:1366,height:768}});p.setDefaultTimeout(6000);p.on('dialog',async d=>{log('dialog',d.message().slice(0,45));await d.accept()});p.on('pageerror',e=>log('ERROR',e.message));await p.goto(url);return p}
+ const btn=(p,name)=>p.getByRole('button',{name,exact:true})
+ const shot=async(p,n)=>{await p.evaluate(()=>scrollTo(0,0));await p.waitForTimeout(250);await p.screenshot({path:dir+n+'.png'})}
+ const t=await page(teacher)
+ await btn(t,'题库').click()
+ const row=t.locator('tbody tr').filter({hasText:'A50'});await row.waitFor()
+ log('disabled before',await row.innerText())
+ await row.getByText('编辑').click()
+ await btn(t,'保存题目').click()
+ await t.getByText(/题库已更新/).waitFor()
+ assert.ok(await row.getByText('启用',{exact:true}).isVisible())
+ await row.getByText('启用',{exact:true}).click()
+ await row.getByText('停用',{exact:true}).waitFor()
+ const items=(await api('library')).bank.filter(x=>x.enabled).map(x=>x.q).reverse()
+ const paper=await api('papers',{title:'程序设计综合测试',items})
+ const {id}=await api('exams',{title:'程序设计期末考试',paper_id:paper.id,classes:['模拟一班','模拟二班'],minutes:60})
+ for(const action of ['publish','start'])await api('exams/'+id+'/'+action,{})
+ await t.reload()
+ const s=await page(student)
+ await s.getByLabel('班级').selectOption('模拟一班')
+ await s.getByLabel('学号').fill('0001');await s.getByLabel('姓名').fill('模拟甲')
+ await shot(s,'login')
+ const login=await btn(s,'确认进入或恢复').boundingBox()
+ assert.ok(login.y+login.height<768)
+ log('登记按钮',login)
+ await btn(s,'确认进入或恢复').click();await s.locator('.codebox').waitFor()
+ for(const [width,height] of [[1366,768],[1024,768],[1920,1080]]){
+ await s.setViewportSize({width,height});await shot(s,'exam'+width)
+ assert.ok((await s.locator('.codebox').boundingBox()).y<height)
+ assert.equal(await s.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+ log(width,await s.evaluate(()=>['nav','h2','.codebox'].map(sel=>[sel,document.querySelector(sel).getBoundingClientRect().top,document.querySelector(sel).offsetHeight])))
+ }
+ await s.setViewportSize({width:1366,height:768})
+ await s.locator('.codebox').scrollIntoViewIfNeeded()
+ await s.waitForTimeout(300);await s.screenshot({path:dir+'code.png'})
+ assert.ok((await btn(s,'立即保存').boundingBox()).y>0)
+ await btn(s,'全屏').click()
+ await s.locator('.full-status').waitFor()
+ await s.context().setOffline(true)
+ await s.locator('.full-status').filter({hasText:'连接中断'}).waitFor()
+ await s.context().setOffline(false)
+ await s.locator('.full-status').filter({hasText:'已连接'}).waitFor()
+ await s.evaluate(()=>document.exitFullscreen())
+ await btn(s,'☆ 标记本题').click()
+ await btn(s,'标记').click()
+ assert.equal(await s.locator('nav button').count(),1)
+ await btn(s,'全部').click()
+ assert.equal(await s.locator('nav button').count(),50)
+ await btn(t,'刷新').click();await t.getByText('模拟甲',{exact:true}).waitFor()
+ await t.getByLabel('监考场次').selectOption(String(id))
+ await t.locator('.remaining').waitFor()
+ assert.ok((await t.locator('tbody tr').first().boundingBox()).y<720)
+ await shot(t,'monitor');log('monitor row',await t.locator('tbody tr').first().boundingBox())
+ await s.locator('nav button').nth(1).click()
+ await s.getByLabel('答案').fill('这是模拟答题文本')
+ await s.getByText(/已保存到教师机/).waitFor()
+ await btn(s,'交卷').click();await s.getByText('已交卷',{exact:true}).waitFor()
+ await btn(s,'返回场次').click();log('after receipt',await s.getByLabel('姓名').inputValue(),await s.getByLabel('学号').inputValue())
+ await btn(t,'考试').click();await btn(t,'刷新数据').click();await t.locator('.exam-row').getByText('进行中',{exact:true}).waitFor()
+ await btn(t,'监考').click();await t.getByLabel('监考场次').selectOption(String(id));await btn(t,'刷新').click();await t.getByText('主动交卷',{exact:true}).waitFor();await btn(t,'提前结束考试').click()
+ await t.getByText('提前结束考试').waitFor({state:'hidden'})
+ await btn(t,'考试').click()
+ await t.locator('.exam-row').getByText('已截止',{exact:true}).waitFor()
+ log('停用状态、登记、50 题布局、全屏断网、标记、监考和提前结束状态通过')
+}finally{await b?.close();await a?.stop();clear(root)}

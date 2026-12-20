@@ -9,6 +9,10 @@ import uuid
 from pathlib import Path
 
 
+class CleanupError(RuntimeError):
+    """The host must be checked before starting another container."""
+
+
 def arguments(name, image, memory):
     return [
         "docker", "run", "--pull=never", "--name", name, "--runtime=runsc",
@@ -37,16 +41,24 @@ def run_case(packet, source, text):
         if not isinstance(r, dict) or r.get("status") not in (
                 "ok", "compile", "runtime", "limit", "timeout", "system"):
             return fault
+        if (r.keys() - {"status", "output", "detail"}
+                or not isinstance(r.get("detail", ""), str)
+                or len(r.get("detail", "").encode()) > 512
+                or not isinstance(r.get("output", ""), str)
+                or (r["status"] == "ok" and "output" not in r)):
+            return fault
         if len(r.get("output", "").encode()) > 16384:
-            return {"status": "limit"}
+            return {"status": "limit"} if r["status"] == "ok" else fault
         return r
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
         return fault
     finally:
         try:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            pass
+            cleanup = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CleanupError(name) from exc
+        if cleanup.returncode:
+            raise CleanupError(name)
 
 
 def process(packet, image, reference=None):
@@ -57,13 +69,24 @@ def process(packet, image, reference=None):
             or not 128 <= packet["memory"] <= 2048 or not 1 <= packet["seconds"] <= 60):
         raise ValueError("任务格式或资源限制无效")
     rows = []
+    stopped = False
     for task in packet["tasks"]:
         source = task["source"]
         if source is None:
             if reference is None:
                 raise ValueError("验证包必须指定独立参考实现")
             source = reference
-        results = [run_case(packet, source, text) for text in packet["inputs"]]
+        results = []
+        for text in packet["inputs"]:
+            if stopped:
+                results.append(dict(status="system", detail="本批已停止，检查判题机后重试"))
+                continue
+            try:
+                results.append(run_case(packet, source, text))
+            except CleanupError as exc:
+                print(f"容器清理未确认，请检查 {exc}", file=sys.stderr)
+                results.append(dict(status="system", detail="容器清理未确认，请检查判题机"))
+                stopped = True
         rows.append(dict(token=task["token"], results=results))
     return {"rows": rows}
 

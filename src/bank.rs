@@ -21,7 +21,11 @@ pub fn routes(pool: SqlitePool) -> Router {
         .route("/admin/api/imports/confirm/{kind}", post(confirm))
         .route("/admin/api/questions", post(question))
         .route("/admin/api/papers", post(paper))
+        .route("/admin/api/papers/{id}", get(paper_detail))
         .route("/admin/api/exams", post(create))
+        .route("/admin/api/exams/{id}/edit", post(edit_plan))
+        .route("/admin/api/exams/{id}/cancel", post(cancel))
+        .route("/admin/api/exams/{id}/restore", post(restore))
         .route("/admin/api/exams/{id}/publish", post(publish))
         .route("/admin/api/exams/{id}/start", post(start))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
@@ -412,6 +416,8 @@ async fn confirm(State(pool): State<SqlitePool>, Path(kind): Path<String>, body:
 
 #[derive(Deserialize)]
 struct Edit {
+    #[serde(default)]
+    revision: i64,
     coding: Option<crate::coding::Code>,
     cells: Vec<String>,
     update: bool,
@@ -426,23 +432,27 @@ async fn question(State(pool): State<SqlitePool>, Json(edit): Json<Edit>) -> Rep
         q.coding = edit.coding;
     }
     let sql = if edit.update {
-        "UPDATE questions SET content=?,enabled=? WHERE code=?"
+        "UPDATE questions SET content=?,enabled=?,revision=revision+1 WHERE code=? AND revision=?"
     } else {
         "INSERT OR IGNORE INTO questions(content,enabled,code) VALUES(?,?,?)"
     };
-    let n = sqlx::query(sql)
+    let mut query = sqlx::query(sql)
         .bind(encode(&q)?)
         .bind(edit.enabled)
-        .bind(q.code)
-        .execute(&pool)
-        .await?;
+        .bind(q.code);
+    if edit.update {
+        query = query.bind(edit.revision);
+    }
+    let n = query.execute(&pool).await?;
     if n.rows_affected() != 1 {
-        return Err("题号重复或题目不存在".into());
+        return Err("题号重复、题目不存在或已被修改，请刷新后核对".into());
     }
     Ok(Json(json!({"ok":true})))
 }
 #[derive(FromRow, Serialize)]
 struct Summary {
+    count: i64,
+    uses: i64,
     id: i64,
     title: String,
     total_cents: i64,
@@ -454,6 +464,9 @@ struct List {
 }
 #[derive(FromRow, Serialize)]
 struct Exam {
+    revision: i64,
+    cancelled_at: Option<i64>,
+    configured: bool,
     id: i64,
     title: String,
     status: String,
@@ -465,30 +478,44 @@ struct Exam {
 }
 async fn library(State(pool): State<SqlitePool>) -> Reply {
     let mut bank = vec![];
-    for (content, enabled) in sqlx::query_as::<_, (String, bool)>(
-        "SELECT content,enabled FROM questions ORDER BY rowid DESC",
+    for (content, enabled, revision) in sqlx::query_as::<_, (String, bool, i64)>(
+        "SELECT content,enabled,revision FROM questions ORDER BY rowid DESC",
     )
     .fetch_all(&pool)
     .await?
     {
         let q: Question = decode(&content)?;
-        bank.push(json!({"q":q,"enabled":enabled}));
+        bank.push(json!({"q":q,"enabled":enabled,"revision":revision}));
     }
     let papers: Vec<Summary> =
-        sqlx::query_as("SELECT id,title,total_cents FROM papers ORDER BY id DESC")
+        sqlx::query_as("SELECT id,title,total_cents,json_array_length(questions) AS count, (SELECT count(*) FROM exams WHERE paper_id=papers.id AND cancelled_at IS NULL) AS uses FROM papers ORDER BY id DESC")
             .fetch_all(&pool)
             .await?;
     let lists: Vec<List> = sqlx::query_as("SELECT id,name FROM rosters ORDER BY id DESC")
         .fetch_all(&pool)
         .await?;
-    let exams:Vec<Exam>=sqlx::query_as("SELECT id,title,CASE WHEN ends_at<=unixepoch() THEN 'ended' ELSE status END status,minutes,classes,ends_at,roster_id,paper_id FROM exams WHERE paper_id IS NOT NULL ORDER BY id DESC").fetch_all(&pool).await?;
+    let exams:Vec<Exam>=sqlx::query_as("SELECT id,title,plan_revision AS revision,cancelled_at,EXISTS(SELECT 1 FROM judge_versions WHERE exam_id=exams.id) AS configured,CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' WHEN ends_at<=unixepoch() THEN 'ended' ELSE status END status,minutes,classes,ends_at,roster_id,paper_id FROM exams WHERE paper_id IS NOT NULL ORDER BY id DESC").fetch_all(&pool).await?;
     Ok(Json(
         json!({"bank":bank,"papers":papers,"lists":lists,"exams":exams}),
     ))
 }
 
+async fn snapshot(db: &mut SqliteConnection, id: i64) -> Result<Vec<Question>> {
+    let raw: String = sqlx::query_scalar("SELECT questions FROM papers WHERE id=?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or("试卷不存在")?;
+    decode(&raw)
+}
+async fn paper_detail(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Reply {
+    let mut db = pool.acquire().await?;
+    Ok(Json(json!({"items":snapshot(&mut db,id).await?})))
+}
+
 #[derive(Deserialize)]
 struct Selection {
+    source_id: Option<i64>,
     title: String,
     items: Vec<Question>,
 }
@@ -497,6 +524,10 @@ async fn paper(State(pool): State<SqlitePool>, Json(s): Json<Selection>) -> Repl
         return Err("请输入标题并选择 1 至 200 题".into());
     }
     let mut tx = pool.begin().await?;
+    let source = match s.source_id {
+        Some(id) => snapshot(&mut tx, id).await?,
+        None => Vec::new(),
+    };
     let mut seen = HashSet::new();
     let mut total = 0;
     for q in &s.items {
@@ -505,6 +536,14 @@ async fn paper(State(pool): State<SqlitePool>, Json(s): Json<Selection>) -> Repl
         }
         if !seen.insert(&q.code) || !(1..=100_000_000).contains(&q.points) {
             return Err("题号重复或分值无效".into());
+        }
+        // A copied question may match the frozen source even if the bank has changed.
+        if let Some(mut old) = source.iter().find(|old| old.code == q.code).cloned() {
+            old.points = q.points;
+            if encode(&old)? == encode(q)? {
+                total += q.points;
+                continue;
+            }
         }
         let text: String =
             sqlx::query_scalar("SELECT content FROM questions WHERE code=? AND enabled=1")
@@ -532,6 +571,8 @@ async fn paper(State(pool): State<SqlitePool>, Json(s): Json<Selection>) -> Repl
 
 #[derive(Deserialize)]
 struct Plan {
+    #[serde(default)]
+    revision: i64,
     title: String,
     minutes: i64,
     classes: Vec<String>,
@@ -539,6 +580,17 @@ struct Plan {
     roster_id: Option<i64>,
 }
 async fn create(State(pool): State<SqlitePool>, Json(plan): Json<Plan>) -> Reply {
+    save_plan(pool, None, plan).await
+}
+async fn edit_plan(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Json(plan): Json<Plan>,
+) -> Reply {
+    save_plan(pool, Some(id), plan).await
+}
+const STALE: &str = "草稿已变化或不再可编辑，请刷新后核对";
+async fn save_plan(pool: SqlitePool, existing: Option<i64>, plan: Plan) -> Reply {
     if !label(&plan.title)
         || !(1..=720).contains(&plan.minutes)
         || plan.classes.is_empty()
@@ -551,17 +603,40 @@ async fn create(State(pool): State<SqlitePool>, Json(plan): Json<Plan>) -> Reply
         return Err("请输入考试标题、不重复的班级和 1 至 720 分钟的时长".into());
     }
     let mut tx = pool.begin().await?;
-    let id = sqlx::query(
-        "INSERT INTO exams(title,minutes,classes,paper_id,roster_id) VALUES(?,?,?,?,?)",
-    )
-    .bind(plan.title)
-    .bind(plan.minutes)
-    .bind(encode(&plan.classes)?)
-    .bind(plan.paper_id)
-    .bind(plan.roster_id)
-    .execute(&mut *tx)
-    .await?
-    .last_insert_rowid();
+    let id = if let Some(id) = existing {
+        let old:i64=sqlx::query_scalar("SELECT paper_id FROM exams WHERE id=? AND status='draft' AND cancelled_at IS NULL AND paper_id IS NOT NULL AND plan_revision=?")
+            .bind(id).bind(plan.revision).fetch_optional(&mut *tx).await?.ok_or(STALE)?;
+        if old != plan.paper_id
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM judge_versions WHERE exam_id=?)",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Err("已配置判题用例，换卷请另建场次".into());
+        }
+        let result=sqlx::query("UPDATE exams SET title=?,minutes=?,classes=?,paper_id=?,roster_id=?,plan_revision=plan_revision+1 WHERE id=? AND status='draft' AND cancelled_at IS NULL AND plan_revision=?")
+            .bind(&plan.title).bind(plan.minutes).bind(encode(&plan.classes)?).bind(plan.paper_id).bind(plan.roster_id).bind(id).bind(plan.revision).execute(&mut *tx).await?;
+        if result.rows_affected() != 1 {
+            return Err(STALE.into());
+        }
+        sqlx::query("DELETE FROM roster WHERE exam_id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        id
+    } else {
+        sqlx::query("INSERT INTO exams(title,minutes,classes,paper_id,roster_id) VALUES(?,?,?,?,?)")
+            .bind(plan.title)
+            .bind(plan.minutes)
+            .bind(encode(&plan.classes)?)
+            .bind(plan.paper_id)
+            .bind(plan.roster_id)
+            .execute(&mut *tx)
+            .await?
+            .last_insert_rowid()
+    };
     if let Some(list) = plan.roster_id {
         let data: String = sqlx::query_scalar("SELECT entries FROM rosters WHERE id=?")
             .bind(list)
@@ -593,9 +668,41 @@ async fn create(State(pool): State<SqlitePool>, Json(plan): Json<Plan>) -> Reply
     Ok(Json(json!({"id":id})))
 }
 
-async fn publish(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Reply {
+#[derive(Deserialize)]
+struct Version {
+    #[serde(default)]
+    revision: i64,
+}
+async fn cancel(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Json(v): Json<Version>,
+) -> Reply {
+    set_cancelled(pool, id, v.revision, true).await
+}
+async fn restore(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Json(v): Json<Version>,
+) -> Reply {
+    set_cancelled(pool, id, v.revision, false).await
+}
+async fn set_cancelled(pool: SqlitePool, id: i64, revision: i64, cancelled: bool) -> Reply {
+    let result=sqlx::query("UPDATE exams SET cancelled_at=CASE WHEN ? THEN unixepoch() ELSE NULL END, plan_revision=plan_revision+1 WHERE id=? AND plan_revision=? AND status='draft' AND paper_id IS NOT NULL AND (cancelled_at IS NULL)=?")
+        .bind(cancelled).bind(id).bind(revision).bind(cancelled).execute(&pool).await?;
+    if result.rows_affected() != 1 {
+        return Err(STALE.into());
+    }
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn publish(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Json(v): Json<Version>,
+) -> Reply {
     let mut tx = pool.begin().await?;
-    let data:String=sqlx::query_scalar("SELECT questions FROM papers JOIN exams ON exams.paper_id=papers.id WHERE exams.id=? AND exams.status='draft'").bind(id).fetch_optional(&mut *tx).await?.ok_or("仅可发布草稿")?;
+    let data:String=sqlx::query_scalar("SELECT questions FROM papers JOIN exams ON exams.paper_id=papers.id WHERE exams.id=? AND exams.status='draft' AND cancelled_at IS NULL AND plan_revision=?").bind(id).bind(v.revision).fetch_optional(&mut *tx).await?.ok_or(STALE)?;
     let items: Vec<Question> = decode(&data)?;
     for (pos, q) in items.iter().enumerate() {
         let item_id = format!("Q{:02}", pos + 1);

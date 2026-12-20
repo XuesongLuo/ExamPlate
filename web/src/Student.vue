@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {ref,computed,onMounted} from 'vue'
+import {ref,computed,onMounted,provide,nextTick} from 'vue'
 import CodeAnswer from './CodeAnswer.vue'
-import {initial,wire,answered,type Code} from './coding'
+import {initial,wire,answered,planSave,type Code} from './coding'
 import {api,HttpError,randomId,time} from './api'
 import {cache,prepare,changes,acknowledge,type Draft,type Sheet,type Answer} from './draft'
 type Item={coding?:Code,id:string,title:string,prompt:string,example?:string,kind?:string,options?:string[],points?:number}
@@ -32,6 +32,7 @@ function choose(value:string){
 }
 async function switchExam(){
  if((dirty.value&&seconds.value)||sending.value)return
+ if(state.value==='receipt'){who.value.name='';who.value.student_no=''}
  finishing.value=false
  state.value='loading'
  draft.value=paper.value=conflict.value=undefined
@@ -45,7 +46,29 @@ const error=ref(''),warning=ref(''),waiting=ref(0),busy=ref(false),sending=ref(f
 const local=computed(()=>draft.value?.local)
 const current=computed(()=>local.value?.answers.find(a=>a.item_id===local.value?.current_item_id))
 const item=computed(()=>paper.value?.items.find(i=>i.id===local.value?.current_item_id))
-const count=computed(()=>draft.value?changes(draft.value.base,draft.value.local).length:0)
+const pending=computed(()=>draft.value?changes(draft.value.base,draft.value.local):[])
+const count=computed(()=>pending.value.length)
+const rejected=ref<Record<string,string>>({})
+const single=ref(false)
+const plan=computed(()=>{
+ const valid=pending.value.filter(a=>rejected.value[a.item_id]!==a.value)
+ const result=planSave(valid,paper.value?.items??[],draft.value?.base.answers??[])
+ for(const a of pending.value)if(rejected.value[a.item_id]===a.value)
+  result.issues.push({id:a.item_id,message:'内容过长或格式错误，请修改后重试'})
+ return result
+})
+function locate(issue:{id:string,file?:string}){
+ if(!local.value||conflict.value||!seconds.value||finishing.value)return
+ local.value.current_item_id=issue.id
+ if(issue.file&&current.value){
+  const data=JSON.parse(current.value.value)
+  data.active_file_id=issue.file
+  if(!data.open_file_ids.includes(issue.file))data.open_file_ids.push(issue.file)
+  current.value.value=JSON.stringify(data)
+ }
+ persist()
+ void flush()
+}
 const dirty=computed(()=>count.value>0||draft.value?.batch||local.value?.current_item_id!==draft.value?.base.current_item_id)
 const status=computed(()=>error.value || (sending.value?'正在保存…':dirty.value?'待同步':paper.value?.attempt.saved_at?'已保存到教师机 '+time(paper.value.attempt.saved_at):'等待作答'))
 let key='',until=0,delay=1000,nextTry=0,retry:number,debounce:number
@@ -88,6 +111,7 @@ function codeEdit(value:string,immediate:boolean){
 }
 function submit(){
  if(!draft.value||!paper.value||finishing.value||conflict.value||seconds.value<=0)return
+ if(plan.value.issues.length){locate(plan.value.issues[0]);return}
  const empty=draft.value.local.answers.filter((a,i)=>!answered(paper.value!.items[i].coding,a.value)).map(a=>a.item_id)
  if(!confirm('未答题：'+(empty.join('、')||'无')+'。未同步 '+count.value+' 题，剩余 '+seconds.value+' 秒。确认交卷后不能再修改。'))return
  finishing.value=true
@@ -122,8 +146,12 @@ async function enter(register=false){
   if(data.receipt){received(data.receipt);return}
   if(data.pending){waiting.value=data.pending;state.value='waiting';return}
   const p:Paper=data
+  disconnected.value=false
+  filter.value='全部'
   configured.value=data.autosave??5
   due=Infinity
+  rejected.value={}
+  single.value=false
   clearTimeout(debounce)
   key=''
   conflict.value=undefined
@@ -206,9 +234,10 @@ async function flush(){
  due=Infinity
  clearTimeout(debounce)
  const existing=!!d.batch
- const b=prepare(d)??(finishing.value?{request_id:randomId(),base_revision:d.revision,current_item_id:d.local.current_item_id,changes:[]}:undefined)
+ if(!existing&&plan.value.issues.length)finishing.value=false
+ const b=prepare(d,single.value?plan.value.eligible.slice(0,1):plan.value.eligible)??(finishing.value?{request_id:randomId(),base_revision:d.revision,current_item_id:d.local.current_item_id,changes:[]}:undefined)
  if(!b)return
- if(!existing&&finishing.value&&count.value<=b.changes.length){
+ if(!existing&&finishing.value&&count.value===b.changes.length&&b.changes.every(a=>pending.value.some(x=>x.item_id===a.item_id&&x.value===a.value))){
   d.batch=b
   d.batch.submit=true
  }
@@ -247,8 +276,12 @@ async function flush(){
    if(e.status===422||e.status===413){
     delete d.batch
     finishing.value=false
-    error.value='内容过长或格式错误，请修改后重试。'
+    // A rejected transaction did not advance the revision. Isolate its bad item.
+    if(b.changes.length>1)single.value=true
+    else if(b.changes.length===1)rejected.value[b.changes[0].item_id]=b.changes[0].value
+    else {error.value='保存位置失败，请刷新核对。';persist();return}
     persist()
+    window.setTimeout(flush,0)
     return
    }
   }
@@ -262,6 +295,29 @@ async function flush(){
  }finally{sending.value=false}
  if(dirty.value||finishing.value)void flush()
 }
+const disconnected=ref(!navigator.onLine)
+const clockText=computed(()=>String(Math.floor(seconds.value/60)).padStart(2,'0')+':'+String(seconds.value%60).padStart(2,'0'))
+const connection=computed(()=>disconnected.value?'连接中断，请勿关闭页面':'已连接')
+provide('examStatus',computed(()=>[clockText.value,connection.value,status.value,
+ count.value?count.value+' 题未同步':'',plan.value.issues[0]?.message,warning.value].filter(Boolean).join('　')))
+const filter=ref('全部'),collapsed=ref(false)
+const cards=computed(()=>local.value?.answers.map((a,i)=>({
+ a,i,done:answered(paper.value?.items[i].coding,a.value)
+}))??[])
+const completed=computed(()=>cards.value.filter(c=>c.done).length)
+const shown=computed(()=>cards.value.filter(c=>filter.value==='全部'||(filter.value==='未答'?!c.done:c.a.flagged)))
+const position=computed(()=>cards.value.findIndex(c=>c.a===current.value))
+function jump(id:string){
+ select(id)
+ if(window.innerWidth<=850)collapsed.value=true
+ void nextTick(()=>{
+  window.scrollTo(0,0)
+  const card=document.querySelector<HTMLElement>('.sheet button.active')
+  const sheet=card?.closest<HTMLElement>('.sheet')
+  if(card&&sheet&&(card.offsetTop<sheet.scrollTop||card.offsetTop+card.offsetHeight>sheet.scrollTop+sheet.clientHeight))
+   sheet.scrollTop=card.offsetTop-sheet.clientHeight/2
+ })
+}
 let beating=false
 async function heartbeat(){
  if(state.value==='waiting'){void enter();return}
@@ -271,49 +327,58 @@ async function heartbeat(){
  try{
   const r=await api('/api/heartbeat','POST',{},undefined,tag)
   if(tag!==paper.value?.session_tag)return
+  disconnected.value=false
   if(r.receipt){received(r.receipt);return}
   configured.value=r.autosave??5
   calibrate(r.server_time,r.ends_at)
- }catch(e){if(tag===paper.value?.session_tag&&e instanceof HttpError&&e.status===401)invalid()}
+ }catch(e){
+  if(tag===paper.value?.session_tag){
+   if(e instanceof HttpError&&e.status===401)invalid()
+   else disconnected.value=true
+  }
+ }
  finally{beating=false}
 }
 onMounted(()=>{
  void enter()
  setInterval(tick,250)
  setInterval(heartbeat,5000)
+ window.addEventListener('beforeunload',e=>{
+  if(state.value==='exam'&&dirty.value){e.preventDefault();e.returnValue=true}
+ })
+ window.addEventListener('offline',()=>disconnected.value=true)
  window.addEventListener('online',()=>{nextTry=0;void flush();void heartbeat()})
 })
 </script>
 
 <template>
- <header>
+ <header class="student-head">
   <strong><span class="logo">考</span> {{state==='exam'?'#'+paper?.attempt.exam_id+' '+paper?.attempt.title:'机房考试'}}</strong>
   <template v-if="paper&&state==='exam'">
    <span>{{paper.attempt.class_name}}　{{paper.attempt.student_no}}　{{paper.attempt.name}}</span>
-   <span class="clock">{{String(Math.floor(seconds/60)).padStart(2,'0')}}:{{String(seconds%60).padStart(2,'0')}}</span>
+   <span class="clock" :class="{urgent:seconds<=300}"><small>剩余时间</small> {{clockText}}</span>
   </template>
   <span v-else>学生端</span>
  </header>
- <main>
+ <main :class="{student:true,answering:state==='exam'}">
   <form v-if="state==='login'" @submit.prevent="enter(true)">
-   <small>学生端　/　考试登记</small>
-   <h1>进入考试</h1>
-   <section>
-    <button class="alt" type="button" @click="checkReceipt=!checkReceipt;who.class_name='';error=''">{{checkReceipt?'返回考试登记':'查询已结束场次回执'}}</button>
+   <section class="register">
+    <div class="line"><h1>{{checkReceipt?'查询回执':'进入考试'}}</h1>
+    <button class="alt" type="button" @click="checkReceipt=!checkReceipt;who.class_name='';error=''">{{checkReceipt?'返回考试登记':'查询已结束场次回执'}}</button></div>
     <label v-if="checkReceipt">场次编号<input type="number" min="1" required v-model.number="lookup"></label>
-    <label v-else>考试场次<select v-model="who.exam_id" @change="who.class_name=''">
+    <div v-else class="exam-choice"><label>考试场次<select v-model="who.exam_id" @change="who.class_name=''">
      <option v-for="e in exams" :key="e.id" :value="e.id">#{{e.id}} {{e.title}}</option>
      <option :value="0">恢复演练 · Java 基础样卷</option>
     </select></label>
-    <button v-if="!checkReceipt" type="button" class="alt" @click="list(true)">刷新场次</button>
+    <button type="button" class="alt" @click="list(true)">刷新场次</button></div>
     <p v-if="chosen&&!checkReceipt">截止时间　{{new Date(chosen.ends_at*1000).toLocaleString('zh-CN')}}</p>
     <label v-if="chosen&&!checkReceipt">班级<select required v-model="who.class_name"><option value="">请选择</option><option v-for="c in chosen.classes" :key="c">{{c}}</option></select></label>
     <label v-else>班级<input required v-model.trim="who.class_name" maxlength="32"></label>
-    <label>学号<input required v-model.trim="who.student_no" maxlength="32"></label>
-    <label>姓名<input required v-model.trim="who.name" maxlength="32"></label>
-    <p class="warn">{{error}}</p>
-    <button :disabled="busy">{{checkReceipt?'查询回执':'确认进入或恢复'}}</button>
-    <p>请使用模拟身份。重启还原后只能恢复教师机已确认的内容。</p>
+    <div class="identity"><label>学号<input required v-model.trim="who.student_no" maxlength="32"></label>
+    <label>姓名<input required v-model.trim="who.name" maxlength="32"></label></div>
+    <p v-if="error" class="warn" role="alert">{{error}}</p>
+    <button class="enter" :disabled="busy">{{checkReceipt?'查询回执':'确认进入或恢复'}}</button>
+    <p>{{!checkReceipt&&!chosen?'演练请使用模拟身份。':''}}换机后只能恢复教师机已确认的内容。</p>
    </section>
   </form>
   <section v-else-if="state==='receipt'&&receipt">
@@ -329,15 +394,20 @@ onMounted(()=>{
   </section>
   <section v-else-if="state==='expired'">{{error}} <button @click="state='login';error=''">重新登记</button></section>
   <template v-else-if="state==='exam'&&local&&current&&item">
-   <section>
+   <section class="sync-strip">
     <div class="line">
-     <b :class="{warn:error||dirty}">{{status}} <span v-if="dirty"> · {{count}} 题未同步{{count?'':'（位置或确认待同步）'}}</span></b>
-     <span>自动保存约 {{interval}} 秒一次</span>
+     <span class="network" :class="{lost:disconnected}">{{connection}}</span>
+     <b role="status" :class="{warn:error||dirty}">{{status}} <span v-if="dirty"> · {{count}} 题未同步{{count?'':'（位置或确认待同步）'}}</span></b>
+     <span class="cadence">自动保存约 {{interval}} 秒一次</span>
      <button class="alt" :disabled="sending||!dirty||!seconds" @click="nextTry=0;flush()">立即保存</button>
      <button :disabled="finishing||!seconds||!!conflict" @click="submit">{{finishing?'正在交卷…':'交卷'}}</button>
      <button class="alt" :disabled="!!dirty||sending||finishing" @click="switchExam">切换场次</button>
     </div>
-    <p>仅教师机已确认的内容可在还原后恢复。断网期间请勿关闭页面。</p>
+
+    <div v-if="plan.issues.length" role="alert" class="warn">
+     请修正后交卷，其他题将继续保存。
+     <button class="alt" v-for="problem in plan.issues" :key="problem.id" @click="locate(problem)">{{problem.id}} · {{problem.message}}</button>
+    </div>
     <p v-if="warning" class="warn">{{warning}}</p>
     <p v-if="!seconds" class="warn">时间已到，等待教师机确认收卷。未同步内容无法保存。</p>
    </section>
@@ -349,8 +419,26 @@ onMounted(()=>{
     </div>
     <button @click="resolve(false)">采用教师机版本</button>　<button @click="resolve(true)">采用本页草稿</button>
    </section>
-   <section v-else :inert="finishing||!seconds">
-    <nav><button v-for="(a,i) in local.answers" :key="a.item_id" :class="{alt:a!==current}" @click="select(a.item_id)">{{i+1}}　{{answered(paper?.items[i].coding,a.value)?'已答':'未答'}} {{a.flagged?'★':''}}</button></nav>
+   <div v-else class="answer-layout" :class="{collapsed}" :inert="finishing||!seconds">
+    <section class="sheet" v-show="!collapsed">
+     <div class="line"><strong>答题卡</strong><span>已答 {{completed}} / {{cards.length}}</span></div>
+     <progress :value="completed" :max="cards.length"></progress>
+     <div class="filters"><button v-for="f in ['全部','未答','标记']" :key="f" :aria-pressed="filter===f" @click="filter=f">{{f}}</button></div>
+     <nav aria-label="答题卡题号">
+      <button v-for="{a,i,done} in shown" :key="a.item_id" :class="{done,active:a===current}"
+       :aria-current="a===current?'step':undefined" :aria-label="(i+1)+' '+(done?'已答':'未答')+(a.flagged?' ★':'')"
+       @click="jump(a.item_id)">{{i+1}}<span v-if="a.flagged">★</span></button>
+     </nav>
+     <p v-if="!shown.length">没有符合条件的题目</p>
+     <small>深绿当前 · 浅绿已答 · ★ 标记</small>
+    </section>
+    <section class="question">
+     <div class="line page-turn">
+      <button class="alt" @click="collapsed=!collapsed">{{collapsed?'展开':'收起'}}答题卡</button>
+      <span>第 {{position+1}} / {{cards.length}} 题</span>
+      <button class="alt" :disabled="position<=0" @click="jump(cards[position-1].a.item_id)">上一题</button>
+      <button class="alt" :disabled="position>=cards.length-1" @click="jump(cards[position+1].a.item_id)">下一题</button>
+     </div>
     <div class="line"><h2>{{item.id}}　{{item.title}} {{item.points?item.points/100+' 分':''}}</h2>
      <button class="alt" :disabled="!seconds" @click="current.flagged=!current.flagged;edit();flush()">{{current.flagged?'取消标记':'☆ 标记本题'}}</button>
     </div>
@@ -366,7 +454,85 @@ onMounted(()=>{
     <input v-else-if="item.kind==='填空'" aria-label="答案" :readonly="!seconds" v-model="current.value" @input="edit" maxlength="60000">
     <textarea v-else :key="item.id" aria-label="答案" :readonly="!seconds" v-model="current.value" @input="edit" @keydown.tab.exact.prevent="tab" rows="13" maxlength="60000" spellcheck="false" placeholder="在此作答，支持 Tab 缩进"></textarea>
    </section>
+   </div>
   </template>
   <p v-else>正在连接教师机…</p>
  </main>
 </template>
+
+<style scoped>
+.student-head{background:#122f42;color:white;min-height:64px;padding:10px 3%;flex-wrap:nowrap}
+.student-head strong{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.student-head>span{white-space:nowrap}
+.clock{color:#a5f3dd;display:flex;align-items:center;gap:12px}
+.clock small{font:14px "Microsoft YaHei",sans-serif;color:white}
+.clock.urgent{color:#ffc189}
+.student{margin:4vh auto}
+.student form{max-width:540px}
+.register{padding:26px 32px;overflow:visible;box-shadow:0 12px 38px #1433450a}
+.register h1{font-size:26px;margin:0}
+.register .line button{color:#126657;background:transparent;padding:4px;margin:0}
+.register label{margin:10px 0;font-size:15px;font-weight:600}
+.register input,.register select{padding:9px 12px;font-weight:400;height:44px}
+.register p{margin:6px 0;font-size:14px}
+.exam-choice,.identity{display:grid;gap:14px;grid-template-columns:minmax(0,1fr) auto;align-items:end}
+.exam-choice button{margin:0 0 10px;height:44px;padding:0 13px}
+.identity{grid-template-columns:1fr 1fr}
+.enter{width:100%;margin:10px 0;height:48px}
+main.answering{width:96%;max-width:1750px;margin:0 auto 24px}
+.answering section{border-radius:12px;padding:16px 20px}
+.answering .sync-strip{position:sticky;top:64px;z-index:9;padding:10px 16px;margin-bottom:14px;border-radius:0 0 12px 12px;box-shadow:0 4px 12px #15314708;overflow:visible}
+.sync-strip .line{justify-content:flex-start;gap:12px;font-size:14px}
+.sync-strip b{letter-spacing:0}
+.sync-strip button,.page-turn button,.question>.line button{font-size:14px;margin:0;padding:6px 14px}
+.sync-strip .cadence{color:#526679;margin-right:auto}
+.sync-strip p{margin:5px 0}
+.network{font-weight:bold;color:#126657}
+.network:before{content:'';display:inline-block;background:currentColor;border-radius:50%;width:8px;height:8px;margin-right:7px}
+.lost{color:#ae360c}
+.answer-layout{display:grid;grid-template-columns:248px minmax(0,1fr);gap:16px;align-items:start}
+.answer-layout.collapsed{grid-template-columns:minmax(0,1fr)}
+.sheet{position:sticky;top:138px;max-height:calc(100vh - 155px);font-size:14px}
+.sheet strong{font-size:17px}
+.sheet small{font-size:12px;letter-spacing:0;color:#516779}
+progress{width:100%;height:7px;accent-color:#138571;display:block;margin:12px 0}
+.filters{display:flex;background:#edf3f6;border-radius:8px;padding:3px;margin:12px 0}
+.filters button{flex:1;background:none;color:#45596b;margin:0;padding:4px;font-size:14px}
+.filters button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #142e4222;color:#126657;font-weight:bold}
+.sheet nav{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;margin:14px 0}
+.sheet nav button{position:relative;margin:0;min-width:0;height:35px;padding:0;background:#f1f5f8;color:#344b60;font:600 14px Arial;border-radius:7px}
+.sheet nav button.done{background:#d3f1e8;color:#14594e}
+.sheet nav button.active{background:#126657;color:white}
+.sheet nav button:hover{outline:2px solid #47a391}
+.sheet nav button span{position:absolute;top:-5px;right:-2px;color:#c67500;text-shadow:0 0 2px white}
+.question{min-width:0;overflow-wrap:anywhere}
+.page-turn{border-bottom:1px solid #dde6ec;padding-bottom:12px;margin-bottom:14px;gap:8px}
+.page-turn span{margin-right:auto;font-size:14px;color:#526679}
+.question h2{font-size:20px}
+.question p{margin:10px 0;color:#203649}
+.question :deep(.project){grid-template-columns:minmax(140px,20%) minmax(0,1fr)}
+.question :deep(.editor-panel:not(:fullscreen) .codebox){height:clamp(285px,calc(100vh - 445px),650px)}
+.question :deep(.project aside button){line-height:1.4}
+.question :deep(.tools){margin:6px 0}
+.question :deep(.tools button){margin:0}
+.question :deep(.project button){margin-top:4px}
+@media(max-width:1150px){
+ .answer-layout{grid-template-columns:210px minmax(0,1fr);gap:10px}
+ .answering section{padding:12px}
+ .sheet nav{gap:4px}
+ .sheet nav button{height:32px}
+ .sync-strip .line{gap:8px}
+}
+@media(max-width:850px){
+ .student-head>span:not(.clock),.clock small{display:none}
+ .answer-layout{display:block}
+ .sheet{position:static;max-height:225px}
+ .sheet nav{grid-template-columns:repeat(auto-fill,minmax(36px,1fr))}
+ .register{padding:18px}
+ .sync-strip .line{font-size:12px}
+ .sync-strip button{padding:5px 8px}
+ .answering .sync-strip{max-height:32vh;overflow:auto}
+ .student-head strong{font-size:16px}
+ .question :deep(.project){display:block}
+}
+</style>

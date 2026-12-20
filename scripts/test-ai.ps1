@@ -24,7 +24,7 @@ try {
     cargo build --locked --offline --target-dir "$iso/build"
     if($LASTEXITCODE -ne 0){throw 'Mock build failed'}
     $env:EXAMPLATE_BINARY="$iso/build/debug/examplate.exe"
-    node tests/judge.mjs && node tests/judge.mjs --mock-ai
+    node tests/judge.mjs && node tests/judge.mjs --mock-ai --archive
     if($LASTEXITCODE -ne 0){throw 'Mock regression failed'}
 } finally {
     $env:EXAMPLATE_BINARY=$oldBinary

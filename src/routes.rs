@@ -18,6 +18,7 @@ static WEB: Dir = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 pub struct TeacherStatus {
     pub data_dir: String,
     pub student_url: String,
+    pub exam_judge: bool,
 }
 
 async fn asset(Path(name): Path<String>) -> Response {
@@ -33,14 +34,14 @@ async fn asset(Path(name): Path<String>) -> Response {
     }
 }
 
-fn page(file: &str) -> Router {
+pub(crate) fn page(file: &str) -> Router {
     let html = WEB.get_file(file).unwrap().contents_utf8().unwrap();
     Router::new()
         .route("/", get(move || async move { Html(html) }))
         .route("/assets/{name}", get(asset))
 }
 
-async fn local_only(
+pub(crate) async fn local_only(
     axum::extract::State(csrf): axum::extract::State<String>,
     req: Request,
     next: Next,
@@ -68,10 +69,32 @@ pub fn teacher(
     backups: &crate::backup::Backups,
 ) -> Router {
     let key = csrf.clone();
-    page("teacher.html").merge(crate::judge::routes(pool.clone())).merge(crate::marking::routes(pool.clone())).merge(crate::bank::routes(pool.clone())).merge(exam::teacher(pool))
+    let portable = status.student_url.is_empty();
+    let app = page("teacher.html").merge(if portable {
+        let review = crate::marking::review_routes(pool.clone());
+        if status.exam_judge {
+            review.merge(crate::judge::routes(pool.clone(), true))
+        } else {
+            review
+        }
+    } else {
+        crate::marking::routes(pool.clone())
+    });
+    let app = if portable {
+        app.route(
+            "/admin/api/sample/monitor",
+            get(exam::monitor).with_state(pool),
+        )
+    } else {
+        app.merge(crate::judge::routes(pool.clone(), false))
+            .merge(crate::bank::routes(pool.clone()))
+            .merge(exam::teacher(pool))
+            .merge(backups.package_routes())
+    };
+    app
         .route(
             "/admin/api/status",
-            get(move || async move { Json(serde_json::json!({"data_dir":status.data_dir,"student_url":status.student_url,"csrf":key})) }),
+            get(move || async move { Json(serde_json::json!({"data_dir":status.data_dir,"student_url":status.student_url,"csrf":key,"portable":portable,"exam_judge":status.exam_judge})) }),
         )
         .merge(backups.routes())
         .layer(middleware::from_fn_with_state(csrf,local_only))
@@ -113,6 +136,7 @@ mod tests {
             TeacherStatus {
                 data_dir: "private-dir".into(),
                 student_url: "url".into(),
+                exam_judge: false,
             },
             pool.clone(),
             String::from("test"),

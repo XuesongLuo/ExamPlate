@@ -27,7 +27,7 @@ try {
     }
     $metadata=cargo metadata --offline --locked --format-version 1 --filter-platform $target | ConvertFrom-Json -AsHashtable
     if($LASTEXITCODE -ne 0){throw '读取依赖清单失败'}
-    $name='ExamPlate-G-Windows-x64'
+    $name='ExamPlate-H-Windows-x64'
     $output=Join-Path $root "release\$name"
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     $notice=[System.Text.StringBuilder]::new()
@@ -61,7 +61,8 @@ try {
     # Explicit file list keeps live data, backups, logs and old exports out of the archive.
     Copy-Item -LiteralPath 'docs\判题操作说明.md' -Destination $output -Force
     Copy-Item -LiteralPath 'docs\AI复核说明.md','scripts\start-ai.ps1' -Destination $output -Force
-    $payload=@('examplate.exe','教师操作手册.html','判题操作说明.md','AI复核说明.md','start-ai.ps1','ThirdPartyNotices.txt')
+    Copy-Item -LiteralPath "$output\examplate.exe" -Destination "$output\ExamJudge.exe" -Force
+    $payload=@('examplate.exe','ExamJudge.exe','教师操作手册.html','判题操作说明.md','AI复核说明.md','start-ai.ps1','ThirdPartyNotices.txt')
     $checks=foreach($item in $payload){
         $hash=(Get-FileHash -LiteralPath "$output\$item" -Algorithm SHA256).Hash
         "$hash  $item"

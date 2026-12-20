@@ -1,3 +1,5 @@
+pub mod exchange;
+pub mod studio;
 use crate::exam::{digest, now};
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -51,6 +53,7 @@ pub struct Backups {
     dir: PathBuf,
     health: Arc<Mutex<Health>>,
     gate: Arc<tokio::sync::Mutex<()>>,
+    packing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[cfg(windows)]
@@ -268,6 +271,7 @@ impl Backups {
             dir,
             health: Default::default(),
             gate: Default::default(),
+            packing: Default::default(),
         }
     }
     pub fn failed_write(&self) {
@@ -275,6 +279,12 @@ impl Backups {
     }
     pub fn watch(&self, app: Router) -> Router {
         app.layer(middleware::from_fn_with_state(self.clone(), track))
+    }
+    pub fn package_routes(&self) -> Router {
+        Router::new()
+            .route("/admin/api/exams/{id}/portable", post(portable))
+            .route("/admin/api/exams/{id}/examzip", post(exchange::export))
+            .with_state(self.clone())
     }
     pub fn routes(&self) -> Router {
         Router::new()
@@ -367,6 +377,117 @@ async fn status(State(ctx): State<Backups>) -> Response {
     let health = ctx.health.lock().unwrap();
     Json(json!({"dir":ctx.dir,"free":space(&ctx.data),"backup_free":space(&ctx.dir),"health":*health,"list":list,"warning":error})).into_response()
 }
+async fn portable(
+    State(ctx): State<Backups>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Response {
+    let rt = tokio::runtime::Handle::current();
+    response(
+        tokio::task::spawn_blocking(move || rt.block_on(package(&ctx, id)))
+            .await
+            .unwrap_or_else(|err| Err(err.into())),
+    )
+}
+
+// Build an empty migrated database. Never copy unrelated pages from the live database.
+async fn package(ctx: &Backups, id: i64) -> Result<Value> {
+    let _permit = ctx.packing.try_lock().context("正在打包，请稍后重试")?;
+    fs::create_dir_all(&ctx.dir)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".packing-")
+        .tempdir_in(&ctx.dir)?;
+    let info = extract_exam(ctx, id, temp.path()).await?;
+    fs::write(
+        temp.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&info)?,
+    )?;
+    tokio::fs::copy(std::env::current_exe()?, temp.path().join("ExamReview.exe")).await?;
+    let target = ctx.dir.join(format!(
+        "Review-{id}-{}-{}",
+        info.created,
+        &crate::exam::token()?[..8]
+    ));
+    fs::rename(temp.path(), &target)?;
+    Ok(json!({"target":target,"info":info}))
+}
+
+async fn extract_exam(ctx: &Backups, id: i64, folder: &Path) -> Result<Manifest> {
+    let path = folder.join("review.db");
+    let mut db = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .connect()
+        .await?;
+    sqlx::migrate!().run(&mut db).await?;
+    sqlx::query("ATTACH DATABASE ? AS src")
+        .bind(ctx.data.join("exam.db").to_str().context("数据路径无效")?)
+        .execute(&mut db)
+        .await?;
+    let mut tx = db.begin().await?;
+    let title: String = sqlx::query_scalar(
+        "SELECT title FROM src.exams WHERE id=? AND status='ended' AND sample=0",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .context("仅可打包已结束的正式场次")?;
+    for stmt in [
+        "INSERT INTO papers SELECT * FROM src.papers WHERE id=(SELECT paper_id FROM src.exams WHERE id=?)",
+        "INSERT INTO exams SELECT id,title,status,starts_at,ends_at,sample,paper_id,classes,minutes,NULL,plan_revision,cancelled_at FROM src.exams WHERE id=?",
+        "INSERT INTO exam_items SELECT * FROM src.exam_items WHERE exam_id=?",
+        "INSERT INTO roster SELECT * FROM src.roster WHERE exam_id=?",
+        "INSERT INTO attempts(id,exam_id,student_no,class_name,name,revision,current_item_id,saved_at,session_hash,heartbeat) SELECT id,exam_id,student_no,class_name,name,revision,current_item_id,saved_at,hex(randomblob(32)),heartbeat FROM src.attempts WHERE exam_id=?",
+        "INSERT INTO audit_log SELECT * FROM src.audit_log WHERE exam_id=?",
+        "INSERT INTO judge_versions SELECT * FROM src.judge_versions WHERE exam_id=?",
+    ] {
+        sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
+    }
+    for table in ["answers", "receipts", "snapshots", "grades"] {
+        sqlx::query(&format!("INSERT INTO main.{table} SELECT * FROM src.{table} WHERE attempt_id IN (SELECT id FROM main.attempts)")).execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT INTO judge_jobs SELECT * FROM src.judge_jobs WHERE version IN (SELECT id FROM main.judge_versions)").execute(&mut *tx).await?;
+    sqlx::query("UPDATE main.judge_jobs SET token=NULL")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO ai_reviews SELECT * FROM src.ai_reviews WHERE job IN (SELECT id FROM main.judge_jobs)").execute(&mut *tx).await?;
+    let counts = inspect(&mut tx).await?;
+    let items: i64 = sqlx::query_scalar("SELECT count(*) FROM main.exam_items")
+        .fetch_one(&mut *tx)
+        .await?;
+    ensure!(
+        items > 0
+            && counts.attempts > 0
+            && counts.receipts == counts.attempts
+            && counts.grades == items * counts.attempts,
+        "没有已交答卷或收卷记录不完整"
+    );
+    tx.commit().await?;
+    db.close().await?;
+    verify(&path, &counts).await?;
+    let info = Manifest {
+        file: "review.db".into(),
+        created: now(),
+        reason: format!("单场阅卷 #{id} {title}"),
+        sha256: hash(&path)?,
+        counts,
+    };
+    Ok(info)
+}
+
+pub async fn workspace(root: &Path) -> Result<PathBuf> {
+    let work = root.join("work");
+    let marker = root.join("started");
+    if !marker.try_exists()? {
+        restore(root, &work).await?;
+        File::create_new(marker)?;
+    }
+    ensure!(
+        work.join("exam.db").is_file(),
+        "阅卷工作库缺失，请从最新备份恢复，禁止覆盖原进度"
+    );
+    Ok(work)
+}
+
 async fn manual(State(ctx): State<Backups>) -> Response {
     response(ctx.run("手动备份").await.map(|info| json!(info)))
 }

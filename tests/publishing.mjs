@@ -79,7 +79,7 @@ export async function publishing({admin,student,db,round,info}){
  assert.equal((await (await fetch(student+'/api/exams')).json()).length,0)
  assert.equal((await post('questions',{cells:rows[0].map((x,i)=>i===3?'已被修改':x),enabled:true,update:true})).status,200)
  await click('开始考试')
- await t.getByText('进行中').waitFor()
+ await t.locator('.exam-row').getByText('进行中').waitFor()
  assert.equal((await join('二班','0012')).status,403)
  assert.equal((await join('一班','12')).status,403)
  console.log('手工录题、模板导入、组卷预览、开考与名单校验通过')

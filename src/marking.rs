@@ -13,8 +13,14 @@ use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use std::io::{Cursor, Write};
 
 pub fn routes(pool: SqlitePool) -> Router {
+    review_routes(pool.clone()).merge(
+        Router::new()
+            .route("/admin/api/exams/{id}/end", post(end))
+            .with_state(pool),
+    )
+}
+pub fn review_routes(pool: SqlitePool) -> Router {
     Router::new()
-        .route("/admin/api/exams/{id}/end", post(end))
         .route("/admin/api/exams/{id}/review", get(review))
         .route("/admin/api/exams/{id}/export", get(export))
         .route("/admin/api/exams/{id}/archive", get(archive))
@@ -377,12 +383,16 @@ struct Absent {
 }
 #[derive(Serialize)]
 struct Report {
+    status: String,
+    #[serde(skip)]
+    summary: Value,
     papers: Vec<Paper>,
     absent: Vec<Absent>,
     events: Vec<Event>,
 }
 async fn report(pool: &SqlitePool, exam: i64, only: Option<i64>) -> Result<Report> {
     let mut tx = pool.begin().await?;
+    let summary: String = sqlx::query_scalar("SELECT json_object('exam_id',id,'title',title,'status',status,'ends_at',ends_at,'roster_count',(SELECT count(*) FROM roster WHERE exam_id=e.id),'registered',(SELECT count(*) FROM attempts WHERE exam_id=e.id),'questions',(SELECT count(*) FROM exam_items WHERE exam_id=e.id)) FROM exams e WHERE id=?").bind(exam).fetch_one(&mut *tx).await?;
     let students:Vec<Student>=sqlx::query_as("SELECT a.id,a.student_no,a.class_name,a.name,r.* FROM attempts a JOIN receipts r ON a.id=r.attempt_id WHERE a.exam_id=? AND (? IS NULL OR a.id=?) ORDER BY a.class_name,a.student_no").bind(exam).bind(only).bind(only).fetch_all(&mut *tx).await?;
     let mut papers = vec![];
     for student in students {
@@ -401,6 +411,11 @@ async fn report(pool: &SqlitePool, exam: i64, only: Option<i64>) -> Result<Repor
         .await?;
     tx.commit().await?;
     Ok(Report {
+        status: parse(&summary)["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        summary: parse(&summary),
         papers,
         absent,
         events,
@@ -547,10 +562,57 @@ async fn export(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Result<R
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ))
 }
-fn zip_report(r: Report) -> anyhow::Result<Vec<u8>> {
+fn zip_report(mut r: Report, whole: bool) -> anyhow::Result<Vec<u8>> {
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     let opts =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    if whole {
+        let n = r.papers.len();
+        let complete = r.summary["status"] == "ended"
+            && r.summary["registered"] == n
+            && r.papers
+                .iter()
+                .all(|p| r.summary["questions"] == p.items.len());
+        r.summary["complete"] = json!(complete);
+        r.summary["submitted"] = json!(n);
+        r.summary["absent"] = json!(r.absent);
+        r.summary["receipts"] = json!(r.papers.iter().map(|p| &p.student).collect::<Vec<_>>());
+        zip.start_file("manifest.json", opts)?;
+        zip.write_all(&serde_json::to_vec_pretty(&r.summary)?)?;
+        let mut text = format!(
+            "收卷清单　#{} {}\r\n{}　登记 {} 人　已收 {} 份　每份 {} 题\r\n",
+            r.summary["exam_id"],
+            r.summary["title"].as_str().unwrap_or_default(),
+            if complete {
+                "已结束，登记答卷齐全"
+            } else {
+                "非最终结果，请勿据此重置电脑"
+            },
+            r.summary["registered"],
+            n,
+            r.summary["questions"]
+        );
+        if r.summary["roster_count"] == 0 {
+            text.push_str("自由登记，无法推算缺考人数。\r\n")
+        } else if complete {
+            text.push_str(&format!("缺考 {} 人\r\n", r.absent.len()));
+            for a in &r.absent {
+                text.push_str(&format!(
+                    "缺考　{}　{}　{}\r\n",
+                    a.class_name, a.student_no, a.name
+                ));
+            }
+        }
+        for p in &r.papers {
+            let s = &p.student;
+            text.push_str(&format!(
+                "attempt-{}　{}　{}　{}　{}　回执 {}\r\n",
+                s.id, s.class_name, s.student_no, s.name, s.method, s.number
+            ));
+        }
+        zip.start_file("收卷清单.txt", opts)?;
+        zip.write_all(text.as_bytes())?;
+    }
     for p in r.papers {
         let root = format!("attempt-{}", p.student.id);
         zip.start_file(format!("{root}/receipt.json"), opts)?;
@@ -580,14 +642,14 @@ fn zip_report(r: Report) -> anyhow::Result<Vec<u8>> {
             let rules = rubric(&parse(&i.private_json));
             let details:Vec<_>=rules.as_array().unwrap().iter().enumerate().map(|(j,r)|json!({"name":r["name"],"max":r["points"],"score":parse(&i.grade.scores)[j]})).collect();
             zip.start_file(format!("{path}/result.json"), opts)?;
-            zip.write_all(json!({"item":public,"digest":i.digest,"value":i.value,"status":i.grade.status,"scores_cents":details,"total_cents":i.grade.total,"notes":parse(&i.grade.notes),"comment":i.grade.comment}).to_string().as_bytes())?;
+            zip.write_all(json!({"item":public,"answered":i.answered,"digest":i.digest,"value":i.value,"status":i.grade.status,"scores_cents":details,"total_cents":i.grade.total,"notes":parse(&i.grade.notes),"comment":i.grade.comment}).to_string().as_bytes())?;
         }
     }
     Ok(zip.finish()?.into_inner())
 }
 async fn make_archive(pool: &SqlitePool, id: i64, only: Option<i64>) -> Result<Response> {
     let r = report(pool, id, only).await?;
-    let data = tokio::task::spawn_blocking(move || zip_report(r))
+    let data = tokio::task::spawn_blocking(move || zip_report(r, only.is_none()))
         .await
         .map_err(|_| EXPORT)?
         .map_err(|_| EXPORT)?;

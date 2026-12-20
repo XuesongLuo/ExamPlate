@@ -1,4 +1,5 @@
 """Protocol regression only. No container is started in these unit tests."""
+import io
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -28,10 +29,44 @@ class WorkerTest(unittest.TestCase):
             names.add(name)
         self.assertEqual(len(names), 2)
 
+    @patch("worker.sys.stderr", new_callable=io.StringIO)
     @patch("worker.subprocess.run", side_effect=FileNotFoundError)
-    def test_unavailable_engine(self, run):
+    def test_unavailable_engine(self, run, log):
         r = worker.process(self.packet, self.packet["image"])
         self.assertEqual([x["status"] for x in r["rows"][0]["results"]], ["system", "system"])
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("容器清理未确认", log.getvalue())
+
+    @patch("worker.sys.stderr", new_callable=io.StringIO)
+    @patch("worker.subprocess.run")
+    def test_cleanup_failure_stops_batch(self, run, log):
+        self.packet["tasks"] = [dict(source="sample", token=str(i)) for i in range(3)]
+        ok = subprocess.CompletedProcess([], 0, stdout=b'{"status":"ok","output":"42"}')
+        for failure in (subprocess.CompletedProcess([], 1), subprocess.TimeoutExpired("rm", 10)):
+            with self.subTest(failure=failure):
+                run.reset_mock()
+                run.side_effect = [ok, ok, ok, ok, ok, failure]
+                rows = worker.process(self.packet, self.packet["image"])["rows"]
+                self.assertEqual(run.call_count, 6)
+                self.assertIn(run.call_args.args[0][-1], log.getvalue())
+                self.assertEqual([r["token"] for r in rows], ["0", "1", "2"])
+                self.assertEqual([[x["status"] for x in r["results"]] for r in rows],
+                                 [["ok", "ok"], ["system", "system"], ["system", "system"]])
+
+    @patch("worker.subprocess.run")
+    def test_invalid_response_is_not_an_empty_answer(self, run):
+        for data in (b'{"status":"ok"}', b'{"status":"ok","output":null}',
+                     b'{"status":"runtime","extra":1}', b'{"status":"system","detail":42}',
+                     b'{"status":"ok","output":"","detail":"' + b'x'*513 + b'"}',
+                     b'{"status":"system","output":"' + b'x'*16385 + b'"}'):
+            with self.subTest(data=data):
+                run.return_value = subprocess.CompletedProcess([], 0, stdout=data)
+                self.assertEqual(worker.run_case(self.packet, "", "")["status"], "system")
+
+    @patch("worker.subprocess.run")
+    def test_explicit_empty_output_is_valid(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=b'{"status":"ok","output":""}')
+        self.assertEqual(worker.run_case(self.packet, "", ""), {"status": "ok", "output": ""})
 
     @patch("worker.subprocess.run")
     def test_mismatch(self, run):

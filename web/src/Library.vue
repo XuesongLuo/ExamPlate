@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,onMounted,watch} from 'vue'
+import PaperDetails from './PaperDetails.vue'
 import CodeSetup from './CodeSetup.vue'
 import CodeAnswer from './CodeAnswer.vue'
 import {blankCode,initial,type Code} from './coding'
@@ -8,22 +9,107 @@ import {api} from './api'
 const props=defineProps<{page:string,csrf:string}>()
 const emit=defineEmits<{go:[page:string]}>()
 type Question={coding?:Code,code:string,course:string,kind:string,prompt:string,options:string[],answer:string,points:number,analysis:string}
-type Entry={q:Question,enabled:boolean}
-type Summary={id:number,title:string,total_cents:number}
-type Exam={id:number,title:string,classes:string,status:string,minutes:number,ends_at:number|null,roster_id:number|null,paper_id:number}
+type Entry={q:Question,enabled:boolean,revision:number}
+type Summary={id:number,title:string,total_cents:number,count:number,uses:number}
+type Exam={revision:number,configured:boolean,cancelled_at:number|null,id:number,title:string,classes:string,status:string,minutes:number,ends_at:number|null,roster_id:number|null,paper_id:number}
 type Preview={columns:string[],rows:{line:number,cells:string[]}[],errors:string[]}
 const library=ref<{bank:Entry[],papers:Summary[],lists:{id:number,name:string}[],exams:Exam[]}>({bank:[],papers:[],lists:[],exams:[]})
 const types=['单选','多选','判断','填空','简答','编程']
 const filter=ref(''),kind=ref(''),busy=ref(false),message=ref(''),failure=ref('')
 const selected=ref<(Question&{score:string})[]>([]),title=ref(''),show=ref(false)
 const total=computed(()=>selected.value.reduce((sum,q)=>sum+amount(q.score),0))
-const visible=computed(()=>library.value.bank.filter(({q})=>(!kind.value||q.kind===kind.value)&&[q.course,q.code,q.prompt].some(x=>x.includes(filter.value.trim()))))
+const course=ref(''),availability=ref(''),pageNo=ref(1)
+const courses=computed(()=>[...new Set(library.value.bank.map(x=>x.q.course))].sort((a,b)=>a.localeCompare(b,'zh-CN')))
+const contains=(text:string,term:string)=>text.toLowerCase().includes(term.trim().toLowerCase())
+const visible=computed(()=>library.value.bank.filter(({q,enabled})=>
+ (!kind.value||q.kind===kind.value)&&(!course.value||course.value===q.course)&&
+ (!availability.value||enabled===(availability.value==='enabled'))&&
+ [q.course,q.code,q.prompt].some(x=>contains(x,filter.value))))
+const pageCount=computed(()=>Math.max(1,Math.ceil(visible.value.length/25)))
+const paged=computed(()=>visible.value.slice((pageNo.value-1)*25,pageNo.value*25))
+watch([course,availability,filter,kind],()=>pageNo.value=1)
+watch(pageCount,n=>pageNo.value=Math.min(n,pageNo.value))
+function clearFilters(){filter.value=kind.value=course.value=availability.value='';pageNo.value=1}
+const editingRevision=ref(0)
+const paperSearch=ref(''),examSearch=ref(''),stage=ref('')
+const papers=computed(()=>library.value.papers.filter(p=>contains('#'+p.id+' '+p.title,paperSearch.value)))
+const exams=computed(()=>library.value.exams.filter(e=>
+ (stage.value?e.status===stage.value:e.status!=='cancelled')&&contains('#'+e.id+' '+e.title+' '+e.classes+' '+paperName(e.paper_id),examSearch.value)))
+const sourceId=ref<number>()
+const detail=ref<{title:string,items:Question[],paper?:Summary}>()
+const editingPlan=ref<Exam>()
+function paperName(id:number){return library.value.papers.find(p=>p.id===id)?.title??''}
+function inspect(p:Summary){
+ run(async()=>{
+  const data=await api('/admin/api/papers/'+p.id)
+  detail.value={title:'#'+p.id+' '+p.title,items:data.items,paper:p}
+ })
+}
+function inspectById(id:number){
+ const p=library.value.papers.find(p=>p.id===id)
+ if(p)inspect(p)
+}
+function copyPaper(p:Summary,items?:Question[]){
+ if((selected.value.length||title.value)&&!confirm('将替换组卷页尚未保存的内容，继续复制吗？'))return
+ run(async()=>{
+  const frozen:Question[]=items??(await api('/admin/api/papers/'+p.id)).items
+  selected.value=frozen.map(q=>({...q,score:String(q.points/100)}))
+  sourceId.value=p.id
+  title.value=p.title.slice(0,59)+'（副本）'
+  detail.value=undefined
+  clearFilters()
+  emit('go','组卷')
+  window.scrollTo(0,0)
+ })
+}
+function resetPaper(){
+ if(!confirm('清空当前组卷内容？已保存试卷不受影响。'))return
+ selected.value=[];title.value='';sourceId.value=undefined;show.value=false
+}
+const editingEnabled=ref(true)
 const edit=ref(false),updating=ref(false)
 const blank=()=>['','','单选','','','','','','','2','']
 const cells=ref(blank())
 const mode=ref('questions'),preview=ref<Preview>(),file=ref<File>(),limit=ref(30)
-const plan=ref({paper_id:0,title:'',classes:'',minutes:60,roster_id:null as number|null})
-const statuses:Record<string,string>={draft:'草稿',scheduled:'待开考',running:'进行中',ended:'已截止'}
+const emptyPlan=()=>({paper_id:0,title:'',classes:'',minutes:60,roster_id:null as number|null})
+const plan=ref(emptyPlan())
+function resetPlan(){
+ editingPlan.value=undefined
+ plan.value=emptyPlan()
+}
+function replacePlan(){
+ return !(editingPlan.value||plan.value.title||plan.value.classes||plan.value.paper_id||plan.value.roster_id||plan.value.minutes!==60)
+  ||confirm('将替换考试页未提交的表单，是否继续？')
+}
+function usePaper(p:Summary){
+ if(!replacePlan())return
+ resetPlan()
+ plan.value.paper_id=p.id
+ plan.value.title=p.title
+ detail.value=undefined
+ emit('go','考试')
+ window.scrollTo(0,0)
+}
+function fillPlan(e:Exam,copy=false){
+ if(!replacePlan())return
+ editingPlan.value=copy?undefined:e
+ plan.value={paper_id:e.paper_id,title:copy?e.title.slice(0,59)+'（副本）':e.title,
+  classes:JSON.parse(e.classes).join('，'),minutes:e.minutes,roster_id:e.roster_id}
+ failure.value=message.value=''
+ window.scrollTo(0,0)
+}
+function togglePlan(e:Exam){
+ const restore=e.status==='cancelled'
+ if(!confirm((restore?'恢复草稿':'作废草稿')+' #'+e.id+' '+e.title+'？'+(restore?'恢复后需另行发布。':'作废后无法发布，可在已作废列表恢复。')))return
+ run(async()=>{
+  await post('exams/'+e.id+(restore?'/restore':'/cancel'),{revision:e.revision})
+  if(editingPlan.value?.id===e.id)resetPlan()
+  await load()
+  message.value=restore?'已恢复为草稿。':'草稿已作废，可筛选「已作废」查看。'
+  window.scrollTo(0,0)
+ })
+}
+const statuses:Record<string,string>={cancelled:'已作废',draft:'草稿',scheduled:'待开考',running:'进行中',ended:'已截止'}
 function amount(s:string){
  return /^\d+(\.\d{1,2})?$/.test(s)&&Number(s)>0&&Number(s)<=1000000?Math.round(Number(s)*100):NaN
 }
@@ -37,12 +123,16 @@ async function run(work:()=>Promise<void>){
 async function load(){library.value=await api('/admin/api/library')}
 function post(path:string,body:unknown){return api('/admin/api/'+path,'POST',body,props.csrf)}
 function row(q:Question){return [q.code,q.course,q.kind,q.prompt,...q.options,q.answer,String(q.points/100),q.analysis]}
-function open(q?:Question){
+function open(q?:Question,enabled=true,revision=0,copy=false){
+ editingRevision.value=revision
+ window.scrollTo(0,0)
+ editingEnabled.value=enabled
  cells.value=q?row(q):blank()
  advanced.value=!!q?.coding
  config.value=q?.coding?JSON.parse(JSON.stringify(q.coding)):blankCode()
  edit.value=true
- updating.value=!!q
+ updating.value=!!q&&!copy
+ if(copy){cells.value[0]='';editingEnabled.value=true}
  message.value=failure.value=''
 }
 function saveQuestion(entry?:Entry){
@@ -51,11 +141,12 @@ function saveQuestion(entry?:Entry){
   if(!['单选','多选'].includes(data[2]))data.fill('',4,8)
   const coding=entry?entry.q.coding:advanced.value&&data[2]==='编程'?config.value:null
   const payload=coding?{...coding,files:coding.files.map(({file_id,...f})=>f)}:null
-  await post('questions',{coding:payload,cells:data,update:!!entry||updating.value,enabled:entry?!entry.enabled:true})
+  await post('questions',{revision:entry?.revision??editingRevision.value,coding:payload,cells:data,update:!!entry||updating.value,enabled:entry?!entry.enabled:editingEnabled.value})
   edit.value=false
-  selected.value=selected.value.filter(q=>q.code!==data[0])
+  if(!entry&&!updating.value)clearFilters()
+  if(!sourceId.value)selected.value=selected.value.filter(q=>q.code!==data[0])
   await load()
-  message.value='题库已更新，修改过的题目请重新选入试卷。'
+  message.value='题库已更新。已保存的试卷及场次不受影响。'
  })
 }
 function clearImport(){preview.value=undefined;file.value=undefined;limit.value=30}
@@ -89,37 +180,59 @@ function move(i:number,d:number){
  const list=selected.value
  list.splice(i+d,0,...list.splice(i,1))
 }
-function savePaper(){
+function savePaper(createExam=true){
+ if(createExam&&!replacePlan())return
  run(async()=>{
   if(!total.value||!title.value.trim())throw Error('请检查标题、选题和分值')
   const items=selected.value.map(({score,...q})=>({...q,points:amount(score)}))
-  const data=await post('papers',{title:title.value.trim(),items})
-  plan.value.paper_id=data.id
-  plan.value.title=title.value.trim()
+  const data=await post('papers',{source_id:sourceId.value,title:title.value.trim(),items})
+  if(createExam){
+   resetPlan()
+   plan.value.paper_id=data.id
+   plan.value.title=title.value.trim()
+  }
+  sourceId.value=undefined
+  paperSearch.value=''
   title.value=''
   selected.value=[]
   show.value=false
   await load()
-  emit('go','考试')
+  emit('go',createExam?'考试':'试卷')
+  window.scrollTo(0,0)
  })
 }
 function create(){
  run(async()=>{
-  await post('exams',{...plan.value,title:plan.value.title.trim(),classes:plan.value.classes.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean)})
+  const current=editingPlan.value
+  await post(current?'exams/'+current.id+'/edit':'exams',{...plan.value,revision:current?.revision,title:plan.value.title.trim(),classes:plan.value.classes.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean)})
+  resetPlan()
+  stage.value=examSearch.value=''
   await load()
-  message.value='已创建考试草稿，请核对后发布。'
+  message.value=current?'已更新草稿 #'+current.id+'，请核对后发布。':'已创建考试草稿，请核对后发布。'
  })
 }
 function advance(e:Exam){
  const start=e.status==='scheduled'
- if(!confirm(start?'现在开考并开始倒计时？':'确认发布并冻结试卷？'))return
- run(async()=>{await post('exams/'+e.id+(start?'/start':'/publish'),{});await load()})
+ const summary=['#'+e.id+' '+e.title,'试卷 #'+e.paper_id+' '+paperName(e.paper_id),
+  JSON.parse(e.classes).join('、')+' · '+e.minutes+' 分钟 · '+(e.roster_id?'名单 #'+e.roster_id:'自由登记')].join('\n')
+ if(!confirm(summary+'\n'+(start?'现在开考并开始倒计时？':'确认发布并冻结试卷？发布后无法修改。')))return
+ run(async()=>{await post('exams/'+e.id+(start?'/start':'/publish'),{revision:e.revision});await load()})
 }
-watch(()=>props.page,()=>{message.value=failure.value='';show.value=false})
+watch(()=>props.page,()=>{
+ message.value=failure.value=''
+ show.value=false
+ if(['考试','试卷'].includes(props.page))void run(load)
+})
 onMounted(()=>run(load))
 </script>
 <template>
- <div class="line"><h1>{{page}}</h1><button class="alt" :disabled="busy" @click="run(load)">刷新数据</button></div>
+ <PaperDetails v-if="detail" :title="detail.title" :items="detail.items" @close="detail=undefined">
+  <template v-if="detail.paper">
+   <button class="alt" @click="copyPaper(detail.paper,detail.items)">复制组卷</button>
+   <button @click="usePaper(detail.paper)">用此卷创建场次</button>
+  </template>
+ </PaperDetails>
+ <div class="line"><h1>{{page==='试卷'?'试卷管理':page}}</h1><button class="alt" :disabled="busy" @click="run(load)">刷新数据</button></div>
  <p v-if="failure" class="warn" role="alert">{{failure}}</p>
  <p v-if="message"><b>{{message}}</b></p>
  <section v-if="page==='导入'">
@@ -163,7 +276,22 @@ onMounted(()=>run(load))
   <nav v-else><button @click="open()">手工录题</button><button class="alt" @click="emit('go','导入')">批量导入</button></nav>
  </template>
 
+ <section v-if="page==='试卷'">
+  <div class="line"><strong>已保存试卷 · {{papers.length}} 份</strong><button @click="emit('go','组卷')">前往组卷</button></div>
+  <label>查找试卷<input v-model="paperSearch" placeholder="输入试卷编号或标题"></label>
+  <p v-if="!papers.length">没有匹配的试卷，请检查搜索条件或先组卷。</p>
+  <table v-else>
+   <thead><tr><th>试卷编号与标题</th><th>题量</th><th>总分</th><th>使用场次</th><th>操作</th></tr></thead>
+   <tbody><tr v-for="p in papers" :key="p.id">
+    <td>#{{p.id}}　{{p.title}}</td><td>{{p.count}} 题</td><td>{{p.total_cents/100}} 分</td><td>{{p.uses}}</td>
+    <td class="actions"><button class="alt" :disabled="busy" @click="inspect(p)">查看试卷</button>
+     <button class="alt" :disabled="busy" @click="copyPaper(p)">复制组卷</button>
+     <button :disabled="busy" @click="usePaper(p)">创建场次</button></td>
+   </tr></tbody>
+  </table>
+ </section>
  <section v-if="page==='组卷'">
+  <p v-if="sourceId">复制自试卷 #{{sourceId}}，保留原卷题目快照（包括现已停用的题目）。如需使用新版，请移除旧题后重新选入。保存将生成新试卷。</p>
   <div class="line"><h2>已选 {{selected.length}} 题</h2><b>总分 {{total>=0?total/100:'请检查分值'}}</b></div>
   <label>试卷标题<input v-model="title" maxlength="64"></label>
   <div v-for="(q,i) in selected" :key="q.code" class="selected">
@@ -182,42 +310,88 @@ onMounted(()=>run(load))
    </div>
   </div>
   <nav><button class="alt" :disabled="!selected.length" @click="show=!show">{{show?'返回调整':'学生视角预览'}}</button>
-   <button :disabled="busy||!title.trim()||!total" @click="savePaper">保存试卷并创建场次</button></nav>
+   <button class="alt" v-if="title||selected.length" :disabled="busy" @click="resetPaper">清空组卷</button>
+   <button class="alt" :disabled="busy||!title.trim()||!total" @click="savePaper(false)">只保存试卷</button>
+   <button :disabled="busy||!title.trim()||!total" @click="savePaper()">保存试卷并创建场次</button></nav>
  </section>
  <section v-if="page==='题库'||(page==='组卷'&&!show)">
   <div class="fields"><label>搜索课程、题号或题干<input v-model="filter"></label>
+   <label>筛选课程<select v-model="course"><option value="">全部课程</option><option v-for="c in courses" :key="c">{{c}}</option></select></label>
+   <label>启用状态<select v-model="availability"><option value="">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option></select></label>
    <label>筛选题型<select v-model="kind"><option value="">全部题型</option><option v-for="t in types" :key="t">{{t}}</option></select></label></div>
+  <div class="line actions">
+   <b>匹配 {{visible.length}} / {{library.bank.length}} 题</b>
+   <button class="alt" @click="clearFilters">重置筛选</button>
+   <template v-if="pageCount>1"><button class="alt" :disabled="pageNo===1" @click="pageNo--">上一页</button>
+    <span>{{pageNo}} / {{pageCount}}</span><button class="alt" :disabled="pageNo===pageCount" @click="pageNo++">下一页</button></template>
+  </div>
   <p v-if="!visible.length">没有匹配的题目。可在题库手工录题或批量导入。</p>
   <table v-else><thead><tr><th>题号 / 课程</th><th>题型</th><th>题干</th><th>分值</th><th>操作</th></tr></thead>
-   <tbody><tr v-for="entry in visible" :key="entry.q.code">
-    <td>{{entry.q.code}}<br>{{entry.q.course}}</td><td>{{entry.q.kind}}</td><td class="prompt">{{entry.q.prompt}}</td><td>{{entry.q.points/100}}</td>
-    <td v-if="page==='题库'"><button class="alt" @click="open(entry.q)">编辑</button> <button class="alt" :disabled="busy" @click="saveQuestion(entry)">{{entry.enabled?'停用':'启用'}}</button></td>
+   <tbody><tr v-for="entry in paged" :key="entry.q.code">
+    <td>{{entry.q.code}}<br>{{entry.q.course}} <span class="warn" v-if="!entry.enabled">已停用</span></td><td>{{entry.q.kind}}</td><td class="prompt">{{entry.q.prompt}}</td><td>{{entry.q.points/100}}</td>
+    <td v-if="page==='题库'" class="actions">
+     <button class="alt" @click="detail={title:entry.q.code+' · '+entry.q.course,items:[entry.q]}">查看</button>
+     <button class="alt" :disabled="busy||edit" @click="open(entry.q,entry.enabled,entry.revision)">编辑</button>
+     <button class="alt" :disabled="busy||edit" @click="open(entry.q,true,0,true)">复制</button>
+     <button class="alt" :disabled="busy||edit" @click="saveQuestion(entry)">{{entry.enabled?'停用':'启用'}}</button>
+    </td>
     <td v-else><button :disabled="!entry.enabled||selected.some(q=>q.code===entry.q.code)" @click="add(entry.q)">{{!entry.enabled?'已停用':selected.some(q=>q.code===entry.q.code)?'已选':'选入'}}</button></td>
    </tr></tbody>
   </table>
  </section>
  <template v-if="page==='考试'">
   <section>
-   <h2>创建场次</h2>
+   <h2>{{editingPlan?'修改草稿 #'+editingPlan.id:'创建场次'}}</h2>
+   <p v-if="editingPlan?.configured">本场已有判题用例。如需更换试卷，请另建场次。</p>
    <p v-if="!library.papers.length">请先在组卷页保存试卷。</p>
    <div class="fields">
-    <label>试卷<select v-model="plan.paper_id"><option :value="0">请选择</option><option v-for="p in library.papers" :key="p.id" :value="p.id">#{{p.id}} {{p.title}} · {{p.total_cents/100}} 分</option></select></label>
+    <label>试卷<select v-model="plan.paper_id" :disabled="editingPlan?.configured"><option :value="0">请选择</option><option v-for="p in library.papers" :key="p.id" :value="p.id">#{{p.id}} {{p.title}} · {{p.total_cents/100}} 分</option></select></label>
     <label>考试名称<input v-model="plan.title" maxlength="64"></label>
     <label>时长（分钟）<input v-model.number="plan.minutes" type="number" min="1" max="720"></label>
     <label>允许班级<input v-model="plan.classes" placeholder="多个班级用逗号分隔"></label>
     <label>登记方式<select v-model="plan.roster_id"><option :value="null">自由登记</option><option v-for="l in library.lists" :key="l.id" :value="l.id">名单 #{{l.id}} {{l.name}}</option></select></label>
    </div>
-   <button :disabled="busy||!plan.paper_id||!plan.title.trim()||!plan.classes.trim()" @click="create">创建草稿</button>
+   <div class="actions">
+    <button :disabled="busy||!plan.paper_id||!plan.title.trim()||!plan.classes.trim()" @click="create">{{editingPlan?'保存修改':'创建草稿'}}</button>
+    <button class="alt" v-if="editingPlan" :disabled="busy" @click="resetPlan">取消修改</button>
+    <button class="alt" v-if="plan.paper_id" :disabled="busy" @click="inspectById(plan.paper_id)">预览所选试卷</button>
+   </div>
   </section>
-  <section v-for="e in library.exams" :key="e.id">
+  <div class="line exam-filter">
+   <strong>场次列表 · {{exams.length}}</strong>
+   <input aria-label="查找场次" placeholder="搜索场次、试卷或班级" v-model="examSearch">
+   <select aria-label="场次状态" v-model="stage"><option value="">全部有效场次</option><option v-for="(name,key) in statuses" :key="key" :value="key">{{name}}</option></select>
+  </div>
+  <p v-if="!exams.length">暂无匹配场次。已作废的草稿可通过状态筛选找回。</p>
+  <section v-for="e in exams" :key="e.id" class="exam-row" :class="e.status">
    <div class="line"><h2>#{{e.id}} {{e.title}}</h2><b>{{statuses[e.status]}}</b></div>
-   <p>试卷 #{{e.paper_id}}　{{e.minutes}} 分钟　{{JSON.parse(e.classes).join('、')}}　{{e.roster_id?'名单 #'+e.roster_id:'自由登记'}}</p>
+   <p>试卷 #{{e.paper_id}} {{paperName(e.paper_id)}}　{{e.minutes}} 分钟　{{JSON.parse(e.classes).join('、')}}　{{e.roster_id?'名单 #'+e.roster_id:'自由登记'}}</p>
    <p v-if="e.ends_at">截止时间　{{new Date(e.ends_at*1000).toLocaleString('zh-CN')}}</p>
-   <button v-if="['draft','scheduled'].includes(e.status)" :disabled="busy" @click="advance(e)">{{e.status==='draft'?'发布试卷':'开始考试'}}</button>
+   <p v-if="e.cancelled_at">作废时间　{{new Date(e.cancelled_at*1000).toLocaleString('zh-CN')}}</p>
+   <div class="actions">
+    <button v-if="['draft','scheduled'].includes(e.status)" :disabled="busy||editingPlan?.id===e.id" @click="advance(e)">{{e.status==='draft'?'发布试卷':'开始考试'}}</button>
+    <button v-if="e.status==='draft'" class="alt" :disabled="busy||!!editingPlan" @click="fillPlan(e)">修改草稿</button>
+    <button class="alt" :disabled="busy" @click="inspectById(e.paper_id)">查看试卷</button>
+    <button v-if="e.status!=='cancelled'" class="alt" :disabled="busy" @click="fillPlan(e,true)">复制场次</button>
+    <button v-if="e.status==='draft'||e.status==='cancelled'" class="alt" :class="{danger:e.status==='draft'}" :disabled="busy||editingPlan?.id===e.id" @click="togglePlan(e)">{{e.status==='draft'?'作废草稿':'恢复草稿'}}</button>
+   </div>
   </section>
  </template>
 </template>
 <style scoped>
+.actions button{margin:3px 5px 3px 0;font-size:14px;padding:7px 12px}
+.actions .danger{color:#983824;background:#ffede6}
+.exam-filter{margin-bottom:16px;justify-content:flex-start}
+.exam-filter input{max-width:340px;margin-left:auto}
+.exam-filter select{width:auto}
+.exam-row{padding:18px 22px;overflow-wrap:anywhere;border-left:5px solid #bdcbd6}
+.exam-row h2{font-size:19px}
+.exam-row p{margin:8px 0 12px}
+.exam-row.running{border-left-color:#147765}
+.exam-row.scheduled{border-left-color:#407dba}
+.exam-row.cancelled{background:#fafafa}
+.draft b,.cancelled b,.ended b{color:#536377}
+
 .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:14px }
 .selected { border-top:1px solid #dae3ea; padding:14px 0; white-space:pre-wrap; overflow-wrap:anywhere }
 .score { width:95px }

@@ -1,4 +1,6 @@
 mod ai;
+#[cfg(windows)]
+mod local;
 use crate::{
     coding::Code,
     exam::{digest, token},
@@ -15,11 +17,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{SqliteConnection, SqlitePool};
 
-pub fn routes(pool: SqlitePool) -> Router {
-    Router::new()
-        .route("/admin/api/judge", get(list).post(create))
+#[derive(Clone, Copy)]
+struct Archive(bool);
+pub fn routes(pool: SqlitePool, archive: bool) -> Router {
+    let app = Router::new();
+    #[cfg(windows)]
+    let app = if archive {
+        app.route(
+            "/admin/api/judge/local/{id}",
+            axum::routing::post(local::step),
+        )
+        .route(
+            "/admin/api/judge/environment/{language}",
+            axum::routing::post(local::detect),
+        )
+    } else {
+        app
+    };
+    app.route("/admin/api/judge", get(list).post(create))
         .route("/admin/api/judge/{id}", get(detail).post(action))
         .route("/admin/api/judge/ai/{job}", axum::routing::post(ai::review))
+        .layer(axum::Extension(Archive(archive)))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(pool)
 }
@@ -45,7 +63,10 @@ struct Case {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     image: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    environment: String,
     seconds: u32,
     memory: u32,
     cases: Vec<Case>,
@@ -60,8 +81,7 @@ struct Create {
 #[serde(deny_unknown_fields)]
 struct Output {
     status: String,
-    #[serde(default)]
-    output: String,
+    output: Option<String>,
     #[serde(default)]
     detail: String,
 }
@@ -69,10 +89,15 @@ struct Output {
 #[serde(deny_unknown_fields)]
 struct Returned {
     token: String,
+    #[serde(default)]
+    binding: Option<Value>,
     results: Vec<Output>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Action {
+    #[serde(default)]
+    protocol: Option<u32>,
     op: String,
     #[serde(default)]
     group: String,
@@ -90,11 +115,20 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
         "请选择受支持的标准输入输出题或 Solidity 项目"
     );
     ensure!(
-        c.image.len() == 64
-            && c.image
+        c.image.is_empty() != c.environment.is_empty(),
+        "请选择一种运行环境"
+    );
+    let env = if c.image.is_empty() {
+        &c.environment
+    } else {
+        &c.image
+    };
+    ensure!(
+        env.len() == 64
+            && env
                 .bytes()
                 .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase()),
-        "镜像 ID 应为 64 位小写十六进制"
+        "环境摘要应为 64 位小写十六进制"
     );
     ensure!(
         (1..=60).contains(&c.seconds) && (128..=2048).contains(&c.memory),
@@ -142,7 +176,7 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
     );
     Ok(())
 }
-fn normalized(s: &str) -> String {
+pub(crate) fn normalized(s: &str) -> String {
     let mut v = s.replace("\r\n", "\n").replace('\r', "\n");
     if v.ends_with('\n') {
         v.pop();
@@ -162,11 +196,16 @@ fn evaluate(c: &Config, q: &Code, output: &[Output], reference: bool) -> Result<
     let mut passed = true;
     for (case, r) in c.cases.iter().zip(output) {
         ensure!(
-            r.output.len() <= 16384 && r.detail.len() <= 512,
+            r.status != "ok" || r.output.is_some(),
+            "成功用例缺少输出，请核对结果包或撤回重试"
+        );
+        let stdout = r.output.as_deref().unwrap_or_default();
+        ensure!(
+            stdout.len() <= 16384 && r.detail.len() <= 512,
             "判题输出超过限制"
         );
         let status = match r.status.as_str() {
-            "ok" if normalized(&r.output) == normalized(&case.expected) => "通过",
+            "ok" if normalized(stdout) == normalized(&case.expected) => "通过",
             "ok" => "输出错误",
             "compile" => "编译错误",
             "runtime" => "运行异常",
@@ -202,18 +241,18 @@ async fn list(State(pool): State<SqlitePool>) -> Response {
     reply(catalog(pool).await)
 }
 async fn catalog(pool: SqlitePool) -> Result<Value> {
-    let rows: Vec<(i64,String,String,String)>=sqlx::query_as("SELECT i.exam_id,e.title,i.item_id,i.private_json FROM judge_questions i JOIN exams e ON e.id=i.exam_id ORDER BY i.exam_id DESC,i.position").fetch_all(&pool).await?;
+    let rows: Vec<(i64,String,String,String)>=sqlx::query_as("SELECT i.exam_id,e.title,i.item_id,i.private_json FROM judge_questions i JOIN exams e ON e.id=i.exam_id WHERE e.cancelled_at IS NULL ORDER BY i.exam_id DESC,i.position").fetch_all(&pool).await?;
     let mut out = vec![];
     for (exam, title, item, s) in rows {
         let q: Value = serde_json::from_str(&s)?;
         out.push(json!({"exam":exam,"title":title,"item":item,"prompt":q["prompt"],"language":q["coding"]["language"],"rubric":q["coding"]["rubric"]}));
     }
     let versions: Vec<(i64, i64, String, bool, bool)> = sqlx::query_as(
-        "SELECT id,exam_id,item_id,verified,paused FROM judge_versions ORDER BY id DESC",
+        "SELECT id,exam_id,item_id,verified,paused FROM judge_versions WHERE exam_id IN (SELECT id FROM exams WHERE cancelled_at IS NULL) ORDER BY id DESC",
     )
     .fetch_all(&pool)
     .await?;
-    Ok(json!({"items":out,"versions":versions,"ai_ready":ai::ready()}))
+    Ok(json!({"items":out,"versions":versions,"ai_ready":ai::ready(),"windows":cfg!(windows)}))
 }
 async fn detail(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Response {
     reply(history(pool, id).await)
@@ -224,21 +263,26 @@ async fn history(pool: SqlitePool, id: i64) -> Result<Value> {
             .bind(id)
             .fetch_one(&pool)
             .await?;
-    let jobs:Vec<String>=sqlx::query_scalar("SELECT json_object('id',j.id,'eligible',EXISTS(SELECT 1 FROM ai_candidates c WHERE c.id=j.id),'ai',json((SELECT advice FROM ai_reviews r WHERE r.job=j.id)),'attempt',j.attempt,'group',a.class_name,'round',j.round,'state',j.state,'details',json(j.details),'scores',json(j.scores),'created',j.created,'updated',j.updated,'digest',j.digest) FROM judge_jobs j LEFT JOIN attempts a ON a.id=j.attempt WHERE j.version=? ORDER BY j.id DESC").bind(id).fetch_all(&pool).await?;
+    let jobs:Vec<String>=sqlx::query_scalar("SELECT json_object('id',j.id,'eligible',EXISTS(SELECT 1 FROM ai_candidates c WHERE c.id=j.id),'ai',json((SELECT advice FROM ai_reviews r WHERE r.job=j.id)),'attempt',j.attempt,'group',a.class_name,'student',a.student_no,'name',a.name,'grade',(SELECT status FROM grades WHERE attempt_id=j.attempt AND item_id=(SELECT item_id FROM judge_versions WHERE id=j.version)),'round',j.round,'state',j.state,'details',json(j.details),'scores',json(j.scores),'created',j.created,'updated',j.updated,'digest',j.digest) FROM judge_jobs j LEFT JOIN attempts a ON a.id=j.attempt WHERE j.version=? ORDER BY j.id DESC").bind(id).fetch_all(&pool).await?;
     let affected:Vec<(i64,String,bool)>=sqlx::query_as("SELECT a.id,a.class_name,coalesce(b.answered,0) FROM attempts a JOIN snapshots s ON s.attempt_id=a.id LEFT JOIN answers b ON b.attempt_id=a.id AND b.item_id=s.item_id WHERE a.exam_id=? AND s.item_id=? ORDER BY a.id").bind(exam).bind(item).fetch_all(&pool).await?;
     Ok(
         json!({"config":serde_json::from_str::<Value>(&s)?,"jobs":jobs.iter().map(|j|serde_json::from_str::<Value>(j)).collect::<std::result::Result<Vec<_>,_>>()?,"affected":affected}),
     )
 }
 async fn code(db: &mut SqliteConnection, exam: i64, item: &str) -> Result<Code> {
-    let s:String=sqlx::query_scalar("SELECT json_extract(private_json,'$.coding') FROM judge_questions WHERE exam_id=? AND item_id=?").bind(exam).bind(item).fetch_one(db).await?;
+    let s:String=sqlx::query_scalar("SELECT json_extract(private_json,'$.coding') FROM judge_questions WHERE exam_id=? AND item_id=? AND exam_id IN (SELECT id FROM exams WHERE cancelled_at IS NULL)").bind(exam).bind(item).fetch_one(db).await?;
     Ok(serde_json::from_str(&s)?)
 }
-async fn create(State(pool): State<SqlitePool>, Json(m): Json<Create>) -> Response {
+async fn create(
+    State(pool): State<SqlitePool>,
+    axum::Extension(Archive(archive)): axum::Extension<Archive>,
+    Json(m): Json<Create>,
+) -> Response {
     reply(
         async {
             let mut tx = pool.begin().await?;
             let q = code(&mut tx, m.exam, &m.item).await?;
+            ensure!(archive == m.config.image.is_empty(), "环境类型不匹配");
             validate(&m.config, &q)?;
             let data = serde_json::to_string(&m.config)?;
             let version =
@@ -295,11 +339,51 @@ fn source(q: &Code, value: &str) -> Result<Value> {
 async fn action(
     State(pool): State<SqlitePool>,
     Path(id): Path<i64>,
+    axum::Extension(Archive(archive)): axum::Extension<Archive>,
     Json(m): Json<Action>,
 ) -> Response {
-    reply(operate(pool, id, m).await)
+    reply(operate(pool, id, m, archive).await)
 }
-async fn operate(pool: SqlitePool, id: i64, m: Action) -> Result<Value> {
+// The token is local to this working copy. Recompute the binding from frozen
+// data on both preview and import, never from identifiers supplied by the file.
+async fn binding(db: &mut SqliteConnection, job: i64, config: &str) -> Result<Value> {
+    let (exam,item,version,round,attempt,hash,question):(i64,String,i64,i64,Option<i64>,String,String)=
+        sqlx::query_as("SELECT j.exam_id,j.item_id,j.version,j.round,j.attempt,j.digest,i.private_json
+        FROM judge_latest j JOIN exam_items i ON i.exam_id=j.exam_id AND i.item_id=j.item_id
+        JOIN exams e ON e.id=j.exam_id WHERE j.id=? AND e.status='ended' AND e.cancelled_at IS NULL")
+        .bind(job).fetch_optional(&mut *db).await?.context("档案、题目或轮次已变化")?;
+    if let Some(a) = attempt {
+        let (answer, snapshot): (String, String) = sqlx::query_as(
+            "SELECT s.value,s.digest FROM snapshots s
+            JOIN attempts a ON a.id=s.attempt_id JOIN receipts r ON r.attempt_id=a.id
+            JOIN grades g ON g.attempt_id=a.id AND g.item_id=s.item_id
+            WHERE a.exam_id=? AND a.id=? AND s.item_id=?",
+        )
+        .bind(exam)
+        .bind(a)
+        .bind(&item)
+        .fetch_optional(&mut *db)
+        .await?
+        .context("找不到本场交卷或评分项")?;
+        ensure!(hash == snapshot && digest(answer) == hash, "交卷内容已变化");
+    } else {
+        ensure!(hash == digest(config), "参考任务与冻结用例不符");
+    }
+    let suite = digest(config);
+    let frozen: Config = serde_json::from_str(config)?;
+    let environment = if frozen.image.is_empty() {
+        json!({"windows":frozen.environment})
+    } else {
+        json!({"image":frozen.image})
+    };
+    let target = digest(serde_json::to_vec(&(
+        exam, item, version, round, attempt, hash, question,
+    ))?);
+    Ok(
+        json!({"version":version,"round":round,"suite":suite,"target":target,"environment":environment}),
+    )
+}
+async fn operate(pool: SqlitePool, id: i64, m: Action, archive: bool) -> Result<Value> {
     let mut tx = pool.begin().await?;
     let db = &mut *tx;
     let (exam, item, s, verified, paused): (i64, String, String, bool, bool) = sqlx::query_as(
@@ -310,6 +394,11 @@ async fn operate(pool: SqlitePool, id: i64, m: Action) -> Result<Value> {
     .await?;
     let q = code(db, exam, &item).await?;
     let c: Config = serde_json::from_str(&s)?;
+    validate(&c, &q)?;
+    ensure!(
+        archive || c.environment.is_empty(),
+        "Windows 任务只能在改题机内管理"
+    );
     let last: i64 =
         sqlx::query_scalar("SELECT max(id) FROM judge_versions WHERE exam_id=? AND item_id=?")
             .bind(exam)
@@ -385,7 +474,15 @@ async fn operate(pool: SqlitePool, id: i64, m: Action) -> Result<Value> {
                 } else {
                     Value::Null
                 };
-                let key = token()?;
+                let mut key = token()?;
+                let mut task = json!({"source":src});
+                if archive {
+                    let link = binding(db, job, &s).await?;
+                    key.push('.');
+                    key.push_str(&digest(serde_json::to_vec(&link)?));
+                    task["binding"] = link;
+                }
+                task["token"] = json!(key);
                 sqlx::query(
                     "UPDATE judge_jobs SET token=?,state='已派发',updated=unixepoch() WHERE id=?",
                 )
@@ -393,17 +490,48 @@ async fn operate(pool: SqlitePool, id: i64, m: Action) -> Result<Value> {
                 .bind(job)
                 .execute(&mut *db)
                 .await?;
-                tasks.push(json!({"token":key,"source":src}));
+                tasks.push(task);
             }
             let files:Vec<_>=q.files.iter().map(|f|json!({"path":f.path,"editable":f.editable,"source":if f.editable{None}else{Some(&f.source)}})).collect();
             response = json!({"protocol":1,"image":c.image,"language":q.language,"seconds":c.seconds,"memory":c.memory,"files":files,"inputs":c.cases.iter().map(|x|&x.input).collect::<Vec<_>>(),"tasks":tasks});
+            if archive {
+                response["protocol"] = json!(2);
+                if !c.environment.is_empty() {
+                    response.as_object_mut().unwrap().remove("image");
+                    response["environment"] = json!(c.environment);
+                }
+            }
         }
-        "import" => {
+        "import" | "preview" => {
+            ensure!(
+                if archive {
+                    m.protocol == Some(2)
+                } else {
+                    m.op == "import" && m.protocol.unwrap_or(1) == 1
+                },
+                "结果包协议不匹配"
+            );
             ensure!(!m.rows.is_empty() && m.rows.len() <= 8, "请导入一个结果包");
             let mut imported = vec![];
+            let mut preview = vec![];
             for row in m.rows {
                 let (job,reference):(i64,bool)=sqlx::query_as("SELECT id,attempt IS NULL FROM judge_latest WHERE version=? AND token=? AND state='已派发'").bind(id).bind(&row.token).fetch_optional(&mut *db).await?.context("结果已导入、已撤回或不属于此版本")?;
+                if archive {
+                    let link = binding(db, job, &s).await?;
+                    let seal = digest(serde_json::to_vec(&link)?);
+                    ensure!(
+                        row.binding.as_ref() == Some(&link)
+                            && row
+                                .token
+                                .split_once('.')
+                                .is_some_and(|(_, stored)| stored == seal),
+                        "任务摘要、版本或轮次不匹配"
+                    );
+                } else {
+                    ensure!(row.binding.is_none(), "不能混用结果包协议");
+                }
                 let result = evaluate(&c, &q, &row.results, reference)?;
+                preview.push(json!({"job":job,"state":result.state,"scores":result.scores}));
                 imported.push(job);
                 if reference && result.state == "已完成" {
                     sqlx::query("UPDATE judge_versions SET verified=1 WHERE id=?")
@@ -412,6 +540,10 @@ async fn operate(pool: SqlitePool, id: i64, m: Action) -> Result<Value> {
                         .await?;
                 }
                 sqlx::query("UPDATE judge_jobs SET state=?,details=?,scores=?,token=NULL,updated=unixepoch() WHERE id=?").bind(result.state).bind(json!(result.details).to_string()).bind(result.scores.map(|x|json!(x).to_string())).bind(job).execute(&mut *db).await?;
+            }
+            if m.op == "preview" {
+                tx.rollback().await?;
+                return Ok(json!({"preview":preview}));
             }
             response = json!({"imported":imported});
         }
@@ -439,6 +571,7 @@ mod tests {
         };
         let mut c = Config {
             image: "c".repeat(64),
+            environment: String::new(),
             memory: 512,
             seconds: 10,
             cases: vec![],
@@ -461,14 +594,14 @@ mod tests {
                 });
                 results.push(Output {
                     status: "ok".into(),
-                    output: "PASS".into(),
+                    output: Some("PASS".into()),
                     detail: String::new(),
                 });
             }
         }
         validate(&c, &q).unwrap();
         for (permission, n) in [("PASS", 1800), ("FAIL", 1400)] {
-            results[3].output = permission.into();
+            results[3].output = Some(permission.into());
             let scores = evaluate(&c, &q, &results, false).unwrap().scores.unwrap();
             assert_eq!(scores[6], None);
             assert_eq!(scores.iter().flatten().sum::<i64>(), n);

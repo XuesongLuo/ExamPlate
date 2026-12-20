@@ -412,6 +412,7 @@ dependencies = [
  "axum",
  "calamine",
  "getrandom 0.4.4",
+ "http-body-util",
  "include_dir",
  "libsqlite3-sys",
  "reqwest",
@@ -423,6 +424,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "windows-sys 0.61.2",
  "zip 4.6.1",
 ]
 
