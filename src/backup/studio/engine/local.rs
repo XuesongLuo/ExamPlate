@@ -11,29 +11,79 @@ fn language(name: &str) -> Result<&'static str> {
     })
 }
 pub(crate) fn environment(name: &str) -> Result<String> {
-    language(name)?;
+    if name != "Solidity" {
+        language(name)?;
+    }
     ready()?;
     versions::capture(&[name], None)?.id()
 }
 
 pub(crate) struct Trusted {
     lang: &'static str,
-    fixture: usize,
+    source: &'static str,
+    syntax: bool,
 }
+
+const JAVA_WRONG: &str = r#"public class Main { static class Answer { static int value() { return 4; } } public static void main(String[] args) { System.out.println(Answer.value()); } }"#;
+const JAVA_BAD: &str =
+    r#"public class Main { public static void main(String[] args) { int x = ; } }"#;
+const C_WRONG: &str = r#"#include <stdio.h>
+int main(void){puts("4");return 0;}"#;
+const CPP_WRONG: &str = r#"#include <iostream>
+int main(){std::cout<<4<<std::endl;}"#;
+const NATIVE_BAD: &str = r#"int main(void){int x = ; return x;}"#;
+
 pub(crate) fn select(name: &str, source: &str) -> Result<Option<Trusted>> {
     let lang = language(name)?;
     let normalized = source.replace("\r\n", "\n");
     let text = normalized.trim_end_matches('\n');
-    let fixture = match lang {
-        "python" => [0, 1, 2, 3, 8, 9]
-            .into_iter()
-            .find(|&i| text == python_source(i).trim_end_matches('\n')),
-        "java" if text == JAVA => Some(0),
-        "c" if text == C => Some(0),
-        "cpp" if text == CPP => Some(0),
-        _ => None,
+    let (wrong, bad) = match lang {
+        "python" => (python_source(2), python_source(3)),
+        "java" => (JAVA_WRONG, JAVA_BAD),
+        "c" => (C_WRONG, NATIVE_BAD),
+        "cpp" => (CPP_WRONG, NATIVE_BAD),
+        _ => anyhow::bail!("未知语言"),
     };
-    Ok(fixture.map(|fixture| Trusted { lang, fixture }))
+    let extra = if lang == "python" {
+        &[1, 8, 9][..]
+    } else {
+        &[]
+    };
+    Ok([builtin(lang, 0)?, wrong, bad]
+        .into_iter()
+        .chain(extra.iter().copied().map(python_source))
+        .find(|s| s.trim_end_matches('\n') == text)
+        .map(|source| Trusted {
+            lang,
+            source,
+            syntax: source == bad,
+        }))
+}
+
+// Only a known diagnostic for a deliberately invalid fixture can earn a compile verdict.
+fn syntax_error(program: &Trusted, build: &Value) -> bool {
+    if !program.syntax
+        || build["status"] != "非正常退出"
+        || build["exit"] != 1 && build["exit"] != 2
+    {
+        return false;
+    }
+    let log = format!(
+        "{}\n{}",
+        build["stdout"].as_str().unwrap_or_default(),
+        build["stderr"].as_str().unwrap_or_default()
+    );
+    match program.lang {
+        "python" => log.contains("SyntaxError"),
+        "java" => log.contains("Main.java:") && log.contains("compiler.err.illegal.start.of.expr"),
+        "c" | "cpp" => {
+            (log.contains("main.c(") || log.contains("main.cpp("))
+                && (log.contains("C2059") || log.contains("C2143"))
+                || (log.contains("main.c:") || log.contains("main.cpp:"))
+                    && log.contains("error: expected")
+        }
+        _ => false,
+    }
 }
 pub(crate) fn run(program: Trusted, inputs: &[String], seconds: u32, memory: u32) -> Result<Value> {
     ready()?;
@@ -46,17 +96,11 @@ pub(crate) fn run(program: Trusted, inputs: &[String], seconds: u32, memory: u32
         seconds: seconds.into(),
         memory: memory as usize,
     };
-    let result = execute_plan(program.lang, root.path(), program.fixture, None, &plan);
+    let result = execute_plan(program.lang, root.path(), program.source, None, &plan);
     cleanup::CHECKS.confirm(cleanup::remove(root.path()))?;
     ready()?;
     let v = result?;
-    if program.lang == "python"
-        && program.fixture == 3
-        && v["build"]["status"] == "非正常退出"
-        && v["build"]["stderr"]
-            .as_str()
-            .is_some_and(|s| s.contains("SyntaxError"))
-    {
+    if syntax_error(&program, &v["build"]) {
         return Ok(v);
     }
     ensure!(
@@ -64,17 +108,67 @@ pub(crate) fn run(program: Trusted, inputs: &[String], seconds: u32, memory: u32
             && (v["link"].is_null() || v["link"]["status"] == "正常退出"),
         "可信样例编译或链接失败，请检查工具链"
     );
-    ensure!(
-        v["cases"]
-            .as_array()
-            .is_some_and(|c| c.len() == inputs.len()),
-        "用例执行不完整"
-    );
+    let cases = v["cases"].as_array().context("缺少运行结果")?;
+    ensure!(cases.len() == inputs.len(), "用例执行不完整");
+    // A launcher failure is an environment fault for these trusted programs.
+    if program.lang == "java" {
+        ensure!(
+            !cases.iter().any(|c| c["out"]["status"] == "非正常退出"),
+            "JVM 启动或执行异常"
+        );
+    }
     Ok(v)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires installed JDK and native toolchains"]
+    fn isolated_diagnostics() -> Result<()> {
+        for (lang, source) in [("java", JAVA_BAD), ("c", NATIVE_BAD), ("cpp", NATIVE_BAD)] {
+            let root = tempfile::tempdir()?;
+            let result = execute_plan(
+                lang,
+                root.path(),
+                source,
+                None,
+                &Plan {
+                    cases: &[],
+                    seconds: 3,
+                    memory: 512,
+                },
+            )?;
+            let program = Trusted {
+                lang,
+                source,
+                syntax: true,
+            };
+            println!("{lang} {}", result["build"]);
+            assert!(syntax_error(&program, &result["build"]));
+        }
+        Ok(())
+    }
+    #[test]
+    fn tool_failures_do_not_score_as_syntax() -> Result<()> {
+        for (lang, src) in [
+            ("Java", JAVA_BAD),
+            ("C", NATIVE_BAD),
+            ("C++", NATIVE_BAD),
+            ("Python", "if :"),
+        ] {
+            let p = select(lang, src)?.unwrap();
+            assert!(!syntax_error(
+                &p,
+                &json!({"status":"非正常退出","exit":1,"stderr":"tool unavailable"})
+            ));
+            assert!(!syntax_error(
+                &p,
+                &json!({"status":"运行超时","stderr":"SyntaxError"})
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_fixed_programs_are_selectable() -> Result<()> {
         for (lang, src) in [("Java", JAVA), ("C", C), ("C++", CPP), ("Python", PY)] {

@@ -5,12 +5,13 @@ import {join,resolve} from 'node:path'
 import {once} from 'node:events'
 import {spawn} from 'node:child_process'
 import {chromium} from 'playwright'
-import {binary,teacher,temp,clear} from './fixture.mjs'
-const root=temp(),exe=join(root,'ExamJudge.exe')
+import {binary,teacher,temp,clear,cleanJudgeEnv} from './fixture.mjs'
+const offline=process.argv.includes('--offline')
+const root=temp(),exe=offline?binary:join(root,'ExamJudge.exe')
 let proc,browser
 try{
- copyFileSync(binary,exe)
- proc=spawn(exe,[],{cwd:root,windowsHide:true,env:{...process.env,DEEPSEEK_API_KEY:''}})
+ if(!offline)copyFileSync(binary,exe)
+ proc=spawn(exe,[],{cwd:root,windowsHide:true,env:offline?cleanJudgeEnv(root):{...process.env,DEEPSEEK_API_KEY:''}})
  proc.stderr.pipe(process.stderr)
  await once(proc.stdout,'data',{signal:AbortSignal.timeout(15000)})
  browser=await chromium.launch({executablePath:process.env.CHROME_EXE})

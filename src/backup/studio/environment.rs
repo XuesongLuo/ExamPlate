@@ -15,7 +15,24 @@ pub(super) fn locate(names: &[&str]) -> Option<std::path::PathBuf> {
         .flat_map(|p| names.iter().map(move |n| p.join(format!("{n}.exe"))))
         .find(|p| p.is_file())
 }
+#[cfg(windows)]
+pub(super) fn execution_path(names: &[&str]) -> anyhow::Result<std::path::PathBuf> {
+    if let Some(path) = super::engine::portable::resolve(names)? {
+        return Ok(path);
+    }
+    locate(names)
+        .ok_or_else(|| anyhow::anyhow!("未找到 {}，请检查启动环境 PATH", names.join(" / ")))
+}
+
 fn probe(names: &[&str]) -> Value {
+    #[cfg(windows)]
+    match super::engine::portable::resolve(names) {
+        Ok(Some(path)) => {
+            return json!({"state":"已检测","version":format!("便携 · {}",super::engine::versions::file_version(&path).unwrap_or_else(||"版本未知".into())),"path":path});
+        }
+        Err(e) => return json!({"state":e.to_string()}),
+        Ok(None) => {}
+    }
     let Some(path) = locate(names) else {
         return json!({"state":"未找到"});
     };
@@ -80,6 +97,10 @@ fn probe(names: &[&str]) -> Value {
     json!({"state":"版本未知","path":path})
 }
 pub fn scan() -> Value {
+    #[cfg(windows)]
+    let portable = super::engine::portable::enabled();
+    #[cfg(not(windows))]
+    let portable = false;
     let targets: [(&str, &[&str]); 7] = [
         ("Java 运行时", &["java"]),
         ("Java 编译器", &["javac"]),
@@ -97,5 +118,5 @@ pub fn scan() -> Value {
             )
         })
         .collect();
-    json!({"tools":tasks.into_iter().filter_map(|t|t.join().ok()).collect::<Vec<_>>()})
+    json!({"portable":portable,"tools":tasks.into_iter().filter_map(|t|t.join().ok()).collect::<Vec<_>>()})
 }

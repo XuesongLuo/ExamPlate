@@ -1,6 +1,21 @@
 //! Each request handles one queued job. SQLite remains unlocked while the sandbox runs.
 use super::*;
-use crate::backup::studio::{ENGINE_LOCK, engine::local as engine};
+use crate::backup::studio::{
+    ENGINE_LOCK,
+    engine::{chain, local as engine},
+};
+
+enum Program {
+    Ordinary(engine::Trusted),
+    Contract(chain::Program),
+}
+fn select(q: &Code, text: &str) -> Result<Option<Program>> {
+    if q.language == "Solidity" {
+        Ok(chain::select(q, text)?.map(Program::Contract))
+    } else {
+        Ok(engine::select(&q.language, text)?.map(Program::Ordinary))
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,12 +35,12 @@ pub(super) async fn detect(
 ) -> Response {
     if let Some(id) = req.version {
         let check=async{
-            let answer:String=sqlx::query_scalar("SELECT json_extract(i.private_json,'$.answer')
+            let (answer,coding):(String,String)=sqlx::query_as("SELECT json_extract(i.private_json,'$.answer'),json_extract(i.private_json,'$.coding')
                 FROM judge_versions v JOIN exam_items i ON i.exam_id=v.exam_id AND i.item_id=v.item_id
                 WHERE v.id=? AND json_extract(i.private_json,'$.coding.language')=? AND v.paused=0
                 AND v.id=(SELECT max(id) FROM judge_versions WHERE exam_id=v.exam_id AND item_id=v.item_id)")
                 .bind(id).bind(&name).fetch_optional(&pool).await?.context("用例版本已变化或暂停，请刷新")?;
-            ensure!(engine::select(&name,&answer)?.is_some(),"参考答案未匹配可信样例，未更改用例版本。请转人工阅卷。");
+            ensure!(select(&serde_json::from_str(&coding)?,&answer)?.is_some(),"参考答案未匹配可信样例，未更改用例版本。请转人工阅卷。");
             Ok::<_,anyhow::Error>(())
         }.await;
         if let Err(e) = check {
@@ -71,7 +86,7 @@ fn assess(c: &Config, q: &Code, reference: bool, v: &Value) -> Result<Evaluation
             Some("正常退出") if out["exit"] == 0 => "ok",
             Some("运行超时") => "timeout",
             Some("输出超限") => "limit",
-            Some("非正常退出") if compile => "compile",
+            Some("非正常退出" | "编译错误") if compile => "compile",
             Some("非正常退出") => "runtime",
             _ => anyhow::bail!("无法确认执行状态"),
         };
@@ -80,8 +95,14 @@ fn assess(c: &Config, q: &Code, reference: bool, v: &Value) -> Result<Evaluation
         } else {
             None
         };
-        let detail = if compile {
-            "Python 语法错误"
+        let detail = if q.language == "Solidity" {
+            if compile {
+                v["diagnostic"].as_str().context("缺少合约诊断")?
+            } else {
+                v["cases"][i]["detail"].as_str().context("缺少断言说明")?
+            }
+        } else if compile {
+            "语法错误"
         } else if output.as_deref() == Some("") {
             "无输出"
         } else {
@@ -136,16 +157,17 @@ async fn process(pool: SqlitePool, id: i64, job: i64) -> Result<Value> {
                 .bind(&item)
                 .fetch_one(&mut *tx)
                 .await?;
-        source(&q, &raw)?
-            .as_str()
-            .context("仅支持单文件题")?
-            .to_owned()
+        match source(&q, &raw)? {
+            Value::String(s) => s,
+            project if q.language == "Solidity" => serde_json::to_string(&project)?,
+            _ => anyhow::bail!("不支持的题目类型"),
+        }
     } else {
         sqlx::query_scalar::<_,Option<String>>("SELECT json_extract(private_json,'$.answer') FROM exam_items WHERE exam_id=? AND item_id=?")
             .bind(exam).bind(&item).fetch_one(&mut *tx).await?.context("缺少参考实现")?
     };
     tx.rollback().await?;
-    let Some(program) = engine::select(&q.language, &text)? else {
+    let Some(program) = select(&q, &text)? else {
         ensure!(
             attempt.is_some(),
             "参考答案不在可信联调样例中，请使用合成考试包或转人工阅卷"
@@ -165,7 +187,10 @@ async fn process(pool: SqlitePool, id: i64, job: i64) -> Result<Value> {
             engine::environment(&lang)? == expected,
             "执行环境与冻结版本不一致"
         );
-        let result = engine::run(program, &inputs, seconds, memory)?;
+        let result = match program {
+            Program::Ordinary(p) => engine::run(p, &inputs, seconds, memory)?,
+            Program::Contract(p) => chain::run(p, &inputs, seconds, memory)?,
+        };
         ensure!(
             engine::environment(&lang)? == expected,
             "运行期间环境版本发生变化"

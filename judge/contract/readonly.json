@@ -1,0 +1,4 @@
+{
+  "contracts/OwnableSimple.sol": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract OwnableSimple {\n    address public owner = msg.sender;\n    modifier onlyOwner() { require(msg.sender == owner); _; }\n}\n",
+  "contracts/IStudentManager.sol": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ninterface IStudentManager {\n    function points(address student) external view returns (uint256);\n    function deduct(address student, uint256 amount) external;\n}\n"
+}

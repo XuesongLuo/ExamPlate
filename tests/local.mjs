@@ -5,12 +5,16 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
-import {binary,start,student,teacher,temp,clear} from './fixture.mjs'
+import {binary,start,student,teacher,temp,clear,cleanJudgeEnv} from './fixture.mjs'
 const root=temp(),out='target/local'
 const builtins=readFileSync('src/backup/studio/engine.rs','utf8').replaceAll('\r\n','\n')
 const keys=['PY','JAVA','C','CPP']
 const languages=['Python','Java','C','C++']
 const programs=keys.map(key=>builtins.split('const '+key+': &str = r#"')[1].split('"#;')[0].trimEnd())
+const local=readFileSync('src/backup/studio/engine/local.rs','utf8').replaceAll('\r\n','\n')
+const sample=key=>local.split('const '+key+': &str =')[1].trimStart().slice(3).split('"#;')[0]
+const variants=[programs,['print(4)',...['JAVA_WRONG','C_WRONG','CPP_WRONG'].map(sample)],
+ ['pass',...['JAVA_BAD','NATIVE_BAD','NATIVE_BAD'].map(sample)]]
 const answers=[programs[0],'print(4)','pass','if :','print(5,flush=True)\nwhile True: pass','print(77)']
 let app,browser,proc
 try{
@@ -37,7 +41,7 @@ try{
   assert.ok(join.ok,await join.text())
   headers.cookie=join.headers.get('set-cookie').split(';')[0]
   headers['x-session-tag']=(await (await fetch(student+'/api/attempt',{headers})).json()).session_tag
-  const changes=(i?[value]:programs).map((v,k)=>({item_id:'Q0'+(k+1),value:v,flagged:false}))
+  const changes=(variants[i]??[value]).map((v,k)=>({item_id:'Q0'+(k+1),value:v,flagged:false}))
   const submitted=await fetch(student+'/api/submit',{method:'POST',headers,body:JSON.stringify({base_revision:0,request_id:crypto.randomUUID(),current_item_id:'Q01',changes})})
   assert.ok(submitted.ok,await submitted.text())
  }
@@ -45,9 +49,15 @@ try{
  const file=(await admin('exams/'+exam+'/examzip',{})).target
  copyFileSync(file,join(out,'demo.examzip'))
  await app.stop();app=null
- const exe=join(root,'ExamJudge.exe')
- copyFileSync(binary,exe)
- proc=spawn(exe,[file],{cwd:root,windowsHide:true,env:{...process.env,DEEPSEEK_API_KEY:''}})
+ const offline=process.argv.includes('--offline')
+ const exe=offline?binary:join(root,'ExamJudge.exe')
+ if(!offline)copyFileSync(binary,exe)
+ let launchEnv=offline?cleanJudgeEnv(root):{...process.env,DEEPSEEK_API_KEY:''}
+ if(process.argv.includes('--portable')){
+  assert.ok(launchEnv.EXAMJUDGE_TOOLS)
+  launchEnv={...cleanJudgeEnv(root),EXAMJUDGE_TOOLS:launchEnv.EXAMJUDGE_TOOLS}
+ }
+ proc=spawn(exe,[file],{cwd:root,windowsHide:true,env:launchEnv})
  proc.stderr.pipe(process.stderr)
  await once(proc.stdout,'data',{signal:AbortSignal.timeout(15000)})
  const base=teacher+'/admin/api/'
@@ -70,7 +80,7 @@ try{
  }
  for(const [i,language] of languages.entries()){
   if(i)await page.getByLabel('判题题目').selectOption({index:i})
-  await run(i?/完成 1 份，跳过 0 份/:/完成 5 份，跳过 1 份/)
+  await run(i?/完成 3 份，跳过 0 份/:/完成 5 份，跳过 1 份/)
   const info=await get('judge')
   const id=info.versions.find(v=>v[2]==='Q0'+(i+1))[0]
   const {jobs}=await get('judge/'+id)
@@ -79,8 +89,12 @@ try{
   assert.ok(j(1).details.every(d=>d.local&&d.run.isolated&&d.run.exit===0))
   assert.ok(j(1).details[0].build.isolated)
   assert.ok(!JSON.stringify(jobs).includes('import sys'))
-  if(!i){
-   assert.deepEqual(j(2).scores,[300,null])
+  assert.deepEqual(j(2).scores,[300,null])
+  if(i){
+   assert.deepEqual(j(3).scores,[0,null])
+   assert.ok(j(3).details.every(d=>d.status==='编译错误'))
+   assert.ok(j(3).details[0].build.isolated)
+  }else{
    assert.equal(j(3).details[0].detail,'无输出')
    assert.equal(j(4).details[0].status,'编译错误')
    assert.equal(j(5).details[0].status,'超时')

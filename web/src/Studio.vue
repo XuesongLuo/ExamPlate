@@ -67,7 +67,7 @@ function finish(confirm:boolean){
 }
 type Capture={peak_disk_bytes:number,disk_samples:number,isolated:boolean,memory_mib:number,processes:number,status:string,elapsed_ms:number,exit:number|null,stdout:string,stderr:string,stdout_bytes:number,stderr_bytes:number,peak_bytes:number|null,truncated:boolean}
 type Probe={checks?:{name:string,ok:boolean,delay?:number|null,extra?:number|null,blocked?:boolean}[],elapsed?:number,processes?:number,passed:boolean,status:string,build?:Capture,link?:Capture|null,cases:{name:string,status:string,expected:string,ok:boolean,out:Capture}[]}
-const probes:Record<string,string>={isolation:'联合隔离',disk:'磁盘保护',python:'Python',java:'Java',c:'C',cpp:'C++',solidity:'Solidity',limits:'异常与限额'}
+const probes:Record<string,string>={isolation:'联合隔离',disk:'磁盘保护',python:'Python',java:'Java',c:'C',cpp:'C++',solidity:'Solidity 编译',chain:'合约部署与回滚',limits:'异常与限额'}
 const results=ref<Record<string,Probe>>({})
 const selected=ref('')
 const result=computed(()=>results.value[selected.value])
@@ -86,7 +86,12 @@ function probe(lang:string){
   results.value[lang]=await api('/studio/selftest/'+lang,'POST',{},props.csrf,undefined,60000)
  })
 }
-function scan(){void run('正在读取工具版本',async()=>{tools.value=(await api('/studio/tools','POST',{},props.csrf,undefined,30000)).tools})}
+const portable=ref(false)
+function scan(){void run('正在读取工具版本',async()=>{
+ const result=await api('/studio/tools','POST',{},props.csrf,undefined,60000)
+ tools.value=result.tools
+ portable.value=result.portable
+})}
 onMounted(()=>{document.title='ExamJudge · 阅卷中心';void refresh()})
 </script>
 <template>
@@ -136,7 +141,7 @@ onMounted(()=>{document.title='ExamJudge · 阅卷中心';void refresh()})
    <nav aria-label="选择自检项目">
     <button v-for="(name,id) in probes" :key="id" :class="{alt:selected!==id}" :disabled="!!busy" @click="probe(String(id))">{{name}}{{results[id]?(results[id].passed?' ✓':' !'):''}}</button>
    </nav>
-   <small v-if="!selected">普通语言测试编译和两组输入，Solidity 检查编译产物。磁盘保护及异常与限额测试需要 Python。</small>
+   <small v-if="!selected">普通语言测试编译和两组输入，合约部署与回滚测试使用临时内存链，验证单合约、五文件项目和权限反例，完成后自动销毁。磁盘保护及异常与限额测试需要 Python。</small>
    <template v-if="result">
     <b :class="{warn:!result.passed}" role="status">{{probes[selected]}} · {{result.status}}</b>
     <p v-if="selected==='limits'">下表包含故意触发的异常。符合预期即表示自检通过。超时只代表程序未在规定时间内结束。Windows 报告的作业峰值可能高于限额，内存测试以相同申请在两档限额下的实际结果为准。</p>
@@ -161,12 +166,15 @@ onMounted(()=>{document.title='ExamJudge · 阅卷中心';void refresh()})
    </template>
   </section>
   <section><h2>本机工具版本</h2>
-   <p>检测会从本机 PATH 查找下列工具并查询版本。不会联网安装依赖或运行学生代码。请仅在可信的本机环境中检测。</p>
-   <p v-if="!tools.length">Java · Python · C · C++ · Solidity · Node.js</p>
-   <table v-else><thead><tr><th>工具</th><th>检测结果</th><th>版本与位置</th></tr></thead><tbody>
+   <p v-if="!tools.length">离线版自动查找程序旁的 Toolchains 文件夹。点击检测可核对 Java、Python、C、C++ 、Solidity 和本地链运行时的完整性。</p>
+   <p v-else-if="portable">正在使用便携工具链。请保留完整的 Toolchains 文件夹。某种语言检测失败时，其他语言和人工阅卷仍可用。</p>
+   <p v-else>当前使用本机 PATH。请仅在可信的开发环境中检测。</p>
+   <template v-if="tools.length">
+   <table><thead><tr><th>工具</th><th>检测结果</th><th>版本与位置</th></tr></thead><tbody>
     <tr v-for="t in tools" :key="t.name"><td>{{t.name}}</td><td :class="{warn:t.result.state!=='已检测'}">{{t.result.state}}</td>
-    <td>{{t.result.version||'请检查 '+t.command+' 是否在 PATH 中'}}<div class="path">{{t.result.path}}</div></td></tr>
+    <td>{{t.result.version||(portable?'请从原始压缩包重新完整解压':'请检查 '+t.command+' 是否在 PATH 中')}}<div class="path">{{t.result.path}}</div></td></tr>
    </tbody></table>
+   </template>
   </section>
  </template>
  <template v-if="current&&['备份','阅卷','判题'].includes(page)">

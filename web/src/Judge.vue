@@ -162,7 +162,7 @@ async function detect(){
  try{draft.value.environment=await environment()}catch(e){error.value=String(e)}
  finally{busy.value=false}
 }
-const localReady=computed(()=>props.portable&&windows.value&&(latest.value||!id.value)&&['Java','Python','C','C++'].includes(q.value?.language))
+const localReady=computed(()=>props.portable&&windows.value&&(latest.value||!id.value)&&['Java','Python','C','C++','Solidity'].includes(q.value?.language))
 async function automatic(){
  if(!info.value||busy.value)return
  busy.value=true;stop.value=false;message.value=error.value=''
@@ -234,6 +234,7 @@ async function automatic(){
  </section>
  <section v-if="editing&&q">
   <h2>验证配置</h2>
+  <p v-if="sol&&portable">单合约 Box 使用 storage。五文件积分项目依次使用 deploy、register、task、permission、redeem、event。每组重新部署，预期均为 PASS。</p>
   <template v-if="portable">
    <label>Windows 执行环境版本摘要<input v-model.trim="draft.environment" maxlength="64" placeholder="64 位小写十六进制"></label>
    <p>更换环境后需重新验证参考任务。<button v-if="localReady" class="alt" @click="detect">检测本机环境</button></p>
@@ -266,6 +267,7 @@ async function automatic(){
    <button v-if="localReady" :disabled="version[4]" @click="automatic">开始本机判题</button>
    <button v-if="latest&&version[3]" class="alt" @click="run('queue')">按班级加入队列</button>
   </nav>
+  <p v-if="localReady&&sol">每个断言组使用独立的内存链，结束即销毁。仅保留判题记录，不保留部署、交易和账户。权限或回滚断言失败只影响所在组。</p>
   <p v-if="localReady">本机判题会先验证参考答案，再按所选班级逐份执行。每份独立保存，离开页面后不再启动下一份。无需手动交换任务文件。</p>
   <article v-if="latest&&version[3]">
    <h3>先运行，再由 DeepSeek 复核</h3>

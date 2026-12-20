@@ -1,5 +1,6 @@
 //! No file, command, argument or source is accepted from an exam or HTTP request.
 //! Only these built-in fixtures are enabled during isolation validation.
+pub(crate) mod chain;
 mod cleanup;
 pub(crate) mod local;
 pub(super) fn ready() -> Result<()> {
@@ -8,6 +9,7 @@ pub(super) fn ready() -> Result<()> {
 mod disk;
 pub(crate) mod isolation;
 mod job;
+pub(crate) mod portable;
 mod stage;
 pub(super) mod versions;
 use super::environment::locate;
@@ -16,8 +18,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command, time::Duration};
 
 fn tool(names: &[&str], dir: &Path) -> Result<Command> {
-    let exe = locate(names)
-        .with_context(|| format!("未找到 {}，请检查启动环境 PATH", names.join(" / ")))?;
+    let exe = crate::backup::studio::environment::execution_path(names)?;
     let mut cmd = Command::new(exe);
     cmd.current_dir(dir);
     Ok(cmd)
@@ -64,10 +65,21 @@ fn python_source(fixture: usize) -> &'static str {
 const INPUTS: [(&str, &str); 2] = [("2 3\n", "5"), ("-8 3\n", "-5")];
 const NATIVE_C: &[&str] = &["gcc", "clang", "cl"];
 const NATIVE_CPP: &[&str] = &["g++", "clang++", "cl"];
-fn compiler(lang: &str, dir: &Path, fixture: usize) -> Result<Command> {
+fn builtin(lang: &str, fixture: usize) -> Result<&'static str> {
+    Ok(match lang {
+        "python" => python_source(fixture),
+        "java" => JAVA,
+        "c" => C,
+        "cpp" => CPP,
+        "solidity" => SOL,
+        _ => anyhow::bail!("未知语言"),
+    })
+}
+
+// The caller selects the source. Filenames, entry points and flags are fixed here.
+fn compiler(lang: &str, dir: &Path, source: &str) -> Result<Command> {
     let mut cmd = match lang {
         "python" => {
-            let source = python_source(fixture);
             fs::write(dir.join("main.py"), source)?;
             let mut c = tool(&["python", "python3"], dir)?;
             c.args([
@@ -79,12 +91,20 @@ fn compiler(lang: &str, dir: &Path, fixture: usize) -> Result<Command> {
             c
         }
         "java" => {
-            fs::write(dir.join("Main.java"), JAVA)?;
+            fs::write(dir.join("Main.java"), source)?;
             let mut c = tool(&["javac"], dir)?;
             c.args([
                 "-J-Xmx128m",
                 "-J-XX:+UseSerialGC",
+                "-XDrawDiagnostics",
                 "-proc:none",
+                "-encoding",
+                "UTF-8",
+                "-Xlint:-options",
+                "-source",
+                "17",
+                "-target",
+                "17",
                 "-d",
                 "scratch",
                 "Main.java",
@@ -94,7 +114,7 @@ fn compiler(lang: &str, dir: &Path, fixture: usize) -> Result<Command> {
         "c" | "cpp" => {
             let cpp = lang == "cpp";
             let file = if cpp { "main.cpp" } else { "main.c" };
-            fs::write(dir.join(file), if cpp { CPP } else { C })?;
+            fs::write(dir.join(file), source)?;
             let mut c = tool(if cpp { NATIVE_CPP } else { NATIVE_C }, dir)?;
             if Path::new(c.get_program())
                 .file_stem()
@@ -103,6 +123,7 @@ fn compiler(lang: &str, dir: &Path, fixture: usize) -> Result<Command> {
                 c.args([
                     "/nologo",
                     "/EHsc",
+                    "/utf-8",
                     if cpp { "/std:c++17" } else { "/std:c17" },
                     if cpp { "../main.cpp" } else { "../main.c" },
                     "/Fomain.obj",
@@ -137,7 +158,7 @@ fn execute(
     execute_plan(
         lang,
         dir,
-        fixture,
+        builtin(lang, fixture)?,
         control,
         &Plan {
             cases: if fixture == 1 { &INPUTS[..1] } else { &INPUTS },
@@ -151,10 +172,32 @@ struct Plan<'a> {
     seconds: u64,
     memory: usize,
 }
+// A single Main.java may emit helpers and nested classes. Never transfer
+// arbitrary scratch files or follow reparse points into a case directory.
+fn copy_classes(from: &Path, to: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let mut count = 0;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let src = entry.path();
+        if src.extension().is_some_and(|e| e == "class") {
+            let meta = entry.metadata()?;
+            count += 1;
+            ensure!(
+                count <= 256 && meta.is_file() && meta.file_attributes() & 0x400 == 0,
+                "Java 编译产物异常"
+            );
+            disk::copy(src, to.join(entry.file_name()))?;
+        }
+    }
+    ensure!(to.join("Main.class").is_file(), "缺少 Main.class");
+    Ok(())
+}
+
 fn execute_plan(
     lang: &str,
     dir: &Path,
-    fixture: usize,
+    source: &'static str,
     control: Option<&super::queue::Control>,
     plan: &Plan<'_>,
 ) -> Result<Value> {
@@ -169,12 +212,12 @@ fn execute_plan(
     fs::create_dir(&build_dir)?;
     let input = if sol {
         serde_json::to_vec(
-            &json!({"language":"Solidity","sources":{"Sum.sol":{"content":SOL}},"settings":{"outputSelection":{"*":{"*":["abi","evm.bytecode.object"]}}}}),
+            &json!({"language":"Solidity","sources":{"Sum.sol":{"content":source}},"settings":{"outputSelection":{"*":{"*":["abi","evm.bytecode.object"]}}}}),
         )?
     } else {
         Vec::new()
     };
-    let cmd = compiler(lang, &build_dir, fixture)?;
+    let cmd = compiler(lang, &build_dir, source)?;
     let msvc = Path::new(cmd.get_program())
         .file_name()
         .is_some_and(|f| f.eq_ignore_ascii_case("cl.exe"));
@@ -234,17 +277,14 @@ fn execute_plan(
     for (i, &(input, expected)) in plan.cases.iter().enumerate() {
         let work = dir.join(format!("case-{i}"));
         fs::create_dir(&work)?;
-        let file = match lang {
-            "java" => "Main.class",
-            "python" => "main.py",
-            _ => "probe.exe",
-        };
-        let artifact = if lang == "python" {
-            artifact_dir.join(file)
-        } else {
-            artifact_dir.join("scratch").join(file)
-        };
-        disk::copy(artifact, work.join(file))?;
+        match lang {
+            "java" => copy_classes(&artifact_dir.join("scratch"), &work)?,
+            "python" => disk::copy(artifact_dir.join("main.py"), work.join("main.py"))?,
+            _ => disk::copy(
+                artifact_dir.join("scratch/probe.exe"),
+                work.join("probe.exe"),
+            )?,
+        }
         let mut cmd = match lang {
             "java" => {
                 let mut c = tool(&["java"], &work)?;
@@ -253,10 +293,10 @@ fn execute_plan(
             }
             "python" => {
                 let mut c = tool(&["python", "python3"], &work)?;
-                c.args(["-I", "-S", file]);
+                c.args(["-I", "-S", "main.py"]);
                 c
             }
-            _ => Command::new(work.join(file)),
+            _ => Command::new(work.join("probe.exe")),
         };
         cmd.current_dir(&work);
         let out = run(
@@ -268,7 +308,7 @@ fn execute_plan(
         )?;
         let status = compare(out.status, &out.stdout, expected);
         passed &= status == "通过";
-        cases.push(json!({"name":format!("加法 {}",i+1),"expected":expected,"out":out,"status":status,"ok":status=="通过"}));
+        cases.push(json!({"name":format!("用例 {}",i+1),"expected":expected,"out":out,"status":status,"ok":status=="通过"}));
     }
     Ok(
         json!({"passed":passed,"status":if passed{"编译与运行通过"}else{"运行自检失败"},"build":build,"link":link,"cases":cases}),
@@ -470,6 +510,9 @@ pub(super) fn fixture(
 
 pub(super) fn selftest(lang: &str) -> Result<Value> {
     cleanup::CHECKS.ready()?;
+    if lang == "chain" {
+        return chain::selftest();
+    }
     let tmp = tempfile::Builder::new().prefix("ExamJudge-").tempdir()?;
     disk::reserve(tmp.path(), 0)?;
     let result = if lang == "disk" {
@@ -494,8 +537,41 @@ mod tests {
     #[ignore = "explicit developer TCP connectivity control only"]
     fn external_tcp_control() -> Result<()> {
         use std::net::ToSocketAddrs;
-        let target=("www.microsoft.com",443).to_socket_addrs()?.find(|a|matches!(a.ip(),std::net::IpAddr::V4(ip) if !ip.is_private() && !ip.is_loopback() && !ip.is_link_local())).context("缺少公网 IPv4 对照地址")?;
+        let target = ("www.microsoft.com", 443)
+            .to_socket_addrs()?
+            .find(|a| matches!(a.ip(), std::net::IpAddr::V4(ip) if external_candidate(ip)))
+            .context("缺少公网 IPv4 对照地址，请检查代理或 DNS，本项未验证")?;
         network_control(target)
+    }
+
+    fn external_candidate(ip: std::net::Ipv4Addr) -> bool {
+        // A proxy can map external names into the benchmarking range.
+        let [a, b, c, _] = ip.octets();
+        !(ip.is_private()
+            || ip.is_loopback()
+            || ip.is_link_local()
+            || ip.is_documentation()
+            || matches!(
+                (a, b, c),
+                (0 | 224..=255, _, _)
+                    | (100, 64..=127, _)
+                    | (198, 18..=19, _)
+                    | (192, 0, 0)
+                    | (192, 88, 99)
+            ))
+    }
+
+    #[test]
+    fn reject_synthetic_tcp_controls() {
+        for ip in [
+            [198, 18, 0, 22],
+            [198, 19, 255, 255],
+            [100, 64, 0, 1],
+            [127, 0, 0, 1],
+        ] {
+            assert!(!external_candidate(ip.into()));
+        }
+        assert!(external_candidate([20, 1, 1, 1].into()));
     }
 
     #[test]

@@ -29,7 +29,8 @@ tasks-v*.json
 *.db
 *.db-*
 
-# Only the synthetic handoff fixture belongs in Git.
+# Only the synthetic handoff fixtures belong in Git.
 *.examzip
 !/reports/阅卷中心-20261220/本机判题演示.examzip
+!/reports/阅卷中心-20261220/Solidity合约演示.examzip
 ExamJudgeData/

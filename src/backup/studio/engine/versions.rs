@@ -8,7 +8,7 @@ use crate::exam::digest;
 use std::{collections::BTreeMap, env, path::PathBuf};
 
 // Read version resources without starting the selected compiler outside isolation.
-fn file_version(path: &Path) -> Option<String> {
+pub(in crate::backup::studio) fn file_version(path: &Path) -> Option<String> {
     use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
     use windows_sys::Win32::Storage::FileSystem::*;
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -60,13 +60,12 @@ fn toolchain(lang: &str, cache: &mut BTreeMap<PathBuf, String>) -> Result<Tool> 
         "Java" => &[&["javac"], &["java"]],
         "C" => &[NATIVE_C],
         "C++" => &[NATIVE_CPP],
-        "Solidity" => &[&["solc"]],
+        "Solidity" => &[&["solc"], &["node"]],
         _ => anyhow::bail!("未知语言"),
     };
     let mut programs = Vec::new();
     for names in groups {
-        let path = locate(names)
-            .with_context(|| format!("未找到 {}，请检查启动环境 PATH", names.join(" / ")))?;
+        let path = crate::backup::studio::environment::execution_path(names)?;
         if path
             .file_name()
             .is_some_and(|v| v.eq_ignore_ascii_case("cl.exe"))
@@ -171,8 +170,14 @@ pub(in crate::backup::studio) fn capture(
         include_str!("../engine.rs"),
         include_str!("job.rs"),
         include_str!("local.rs"),
+        include_str!("chain.rs"),
+        include_str!("chain.cjs"),
+        include_str!("../../../../judge/contract/reference.json"),
+        include_str!("../../../../judge/contract/readonly.json"),
+        include_str!("../../../../judge/contract/Box.sol"),
         include_str!("../../../judge/local.rs"),
         include_str!("stage.rs"),
+        include_str!("portable.rs"),
         include_str!("isolation.rs"),
         include_str!("disk.rs"),
         include_str!("cleanup.rs"),

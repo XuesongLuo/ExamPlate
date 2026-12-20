@@ -4,7 +4,9 @@
 
 ExamJudge 打开考试包后，可在「判题」管理用例、导出任务、预览并导入[档案结果包 v2](docs/考试包协议.md)。建议分在「阅卷」中确认。也可用[合成考试包](reports/阅卷中心-20261220/本机判题演示.examzip)在「判题」选择 Python、Java、C 或 C++，点「开始本机判题」。自动核验参考程序，依据档案里的输入、预期输出和权重计算建议分，无需手动传递 JSON。当前只运行匹配内置可信样例的程序，未开放任意学生代码。
 
-本机判题需要相应的工具链。新电脑先按[换机交接](docs/开发交接.md)初始化。下列命令仅适用于已经有本地 .tools/dev.ps1 的原开发机。
+**没有开发环境的阅卷电脑**　使用内部验证包 `ExamJudge-Offline-Windows-x64.zip`，完整解压到本地可写目录，双击 `ExamJudge.exe`。保持程序旁的 Toolchains 目录完整。无需配置 PATH、安装语言环境或执行脚本。详见[离线阅卷使用说明](docs/离线阅卷使用说明.txt)。当前仍只自动运行内置可信样例。
+
+开发机若使用普通调试版，请先按[换机交接](docs/开发交接.md)初始化。下列命令适用于已有本地 .tools/dev.ps1 的开发机。
 
 ~~~powershell
 . .\.tools\dev.ps1
@@ -96,7 +98,44 @@ ExamJudge「批量演练」完成 8 个内置样例后可核验结果包、按�
 
 也可直接将可信的 .examzip 拖到程序图标上，或执行 `./ExamJudge.exe "D:\考试\本场.examzip"`。打开 http://127.0.0.1:8080/ ，可人工评分、按原因改分、备份和导出。按 Ctrl+C 退出。程序旁的 ExamJudgeData 存放工作库，重开同一文件继续阅卷。原包不含后续改分，另行备份工作库。重新导出可能产生不同副本。
 
-「环境检查」按需从当前进程的 PATH 查找 Java、javac、Python、GCC、Clang、MSVC、solc 和 Node.js，查询工具版本。请只在可信的本机环境中检测。版本检测仅代表命令可见性。「执行引擎自检」可分别编译运行内置 Java、Python、C、C++ 加法样例，核对 Solidity 编译产物，以及通过 Python 检查异常与限额。尚未验证完整隔离，学生代码执行保持禁用。参见[考试包 v1](docs/考试包协议.md)。开发版运行 setup-dev.ps1 后提供两个入口，手工重新构建后需将最新的 examplate.exe 复制为 ExamJudge.exe。
+没有便携工具时，普通开发版的「环境检查」按需从当前进程的 PATH 查找 Java、javac、Python、GCC、Clang、MSVC、solc 和 Node.js，查询工具版本。请只在可信的本机环境中检测。版本检测仅代表命令可见性。「执行引擎自检」可分别编译运行内置 Java、Python、C、C++ 加法样例，核对 Solidity 编译产物，以及通过 Python 检查异常与限额。尚未验证完整隔离，学生代码执行保持禁用。参见[考试包 v1](docs/考试包协议.md)。开发版运行 setup-dev.ps1 后提供两个入口，手工重新构建后需将最新的 examplate.exe 复制为 ExamJudge.exe。
+
+### T30 第三阶段 · 离线合约判题
+
+在「环境检查」选择「合约部署与回滚」。该项自检在内存链上验证单合约、五文件项目和缺少权限检查的反例。「Solidity 编译」和批量演练仍为独立的编译检查。
+
+使用 [Solidity 合成答卷](reports/阅卷中心-20261220/Solidity合约演示.examzip)时，在「判题」选择 Q01 或 Q02，点击「开始本机判题」。Q01 使用 storage 验证 Box 合约的写入、读取、事件及回滚。Q02 按 deploy、register、task、permission、redeem、event 六组给建议分，满分 18，另有 2 分人工项。仅执行匹配内置源码的合成答卷，其他源码转人工。
+
+每组独立启动受限的进程内 EVM，不启动网络节点，不使用钱包。组结束即销毁部署和交易状态。每份答卷计分前检查合约临时目录已清理。程序被强制结束时，在原目录重新启动以清理运行文件。保留考试档案、答卷和评分。详见[第三阶段验证记录](reports/T30第三阶段.md)。
+
+### 构建离线阅卷包
+
+在已加载 VS x64、Windows SDK、完整 Python、JDK、solc、Node 及 Rust 环境的 Windows 开发机执行。开发机使用 PowerShell 7，阅卷机不需要此构建步骤。
+
+~~~powershell
+.\scripts\package-offline.ps1
+node tests/offline.mjs
+~~~
+
+产物为 `release/ExamJudge-Offline-Windows-x64.zip`。普通考试平台 ZIP 不带语言环境。离线版把五套工具清单的 SHA-256 固定在程序中，只从 EXE 旁的 Toolchains 读取。不要直接替换编译器或混用不同版本的 EXE 和工具。重新打包前核对工具来源。当前副本仅供内部验证，工具再分发许可和真实干净系统验收待完成。详见[第三阶段验证记录](reports/T30第三阶段.md)。
+
+### 在开发机单独验证便携工具链
+
+已有语言目录不会被覆盖。每套工具的 manifest.json 记录文件版本、SHA-256 和再分发审核状态。单独生成的清单用于发现文件变化，不能鉴定来源。
+
+~~~powershell
+$exe = (Resolve-Path .\target\debug\ExamJudge.exe).Path
+foreach ($kind in 'python','java','msvc','solc','chain') {
+    & $exe --prepare-tools $kind .\target\tools-t30
+    if ($LASTEXITCODE) { throw "准备失败 $kind" }
+}
+$env:EXAMJUDGE_TOOLS = (Resolve-Path .\target\tools-t30).Path
+& $exe
+~~~
+
+普通开发版可通过 EXAMJUDGE_TOOLS 指定开发副本，或直接把 Toolchains 放到 ExamJudge.exe 旁。便携模式下，Python、Java、C、C++、solc 和内置 Node.js / EDR 均只使用指定目录。关闭程序后用 `Remove-Item Env:EXAMJUDGE_TOOLS` 取消显式配置。切换环境后重新验证参考程序。
+
+普通语言支持固定入口的单文件标准输入输出题。Java 入口为 Main，支持同一文件产生的辅助类，使用 Java 17 语法和字节码目标，可用 API 取决于实际 JDK。C、C++ 使用 C17、C++17。Python 在隔离模式下使用精简标准库。只会执行匹配的内置程序，其他源码交给教师。详见[换机及隔离验证记录](reports/T30第一阶段.md)。
 
 ## 离开机房前带走学生作答结果
 

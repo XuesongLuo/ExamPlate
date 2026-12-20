@@ -392,7 +392,8 @@ pub(super) fn run<T>(
     let dir = cmd.get_current_dir().context("缺少自检目录")?.to_owned();
     let root = dir.parent().context("缺少工作目录")?;
     let marker = root.join("active-profile");
-    let mut profile = if control.is_some() {
+    let tracked = control.is_some() || root.file_name().is_some_and(|n| n == "solidity-work-v1");
+    let mut profile = if tracked {
         let nonce = crate::exam::token()?;
         let mut f = fs::File::create_new(&marker)?;
         std::io::Write::write_all(&mut f, nonce.as_bytes())?;
@@ -459,7 +460,7 @@ pub(super) fn run<T>(
         job.finish()?;
     }
     profile.remove()?;
-    if control.is_some() {
+    if tracked {
         fs::remove_file(marker)?;
     }
     result

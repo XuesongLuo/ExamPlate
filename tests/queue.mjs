@@ -30,7 +30,8 @@ async function wait(check,ms=8000){
  throw Error('队列未到达预期状态 '+JSON.stringify(await read()).slice(0,300))
 }
 async function boot(env={}){
- proc=spawn(exe,[],{cwd:root,windowsHide:true,env:{...process.env,PATH:initialPath,...env}})
+ const edr=join(process.cwd(),'judge/contract/node_modules/@nomicfoundation/edr-win32-x64-msvc/edr.win32-x64-msvc.node')
+ proc=spawn(exe,[],{cwd:root,windowsHide:true,env:{...process.env,EXAMJUDGE_EDR:edr,PATH:initialPath,...env}})
  proc.stderr.pipe(process.stderr)
  await Promise.race([once(proc.stdout,'data',{signal:AbortSignal.timeout(10000)}),once(proc,'exit').then(()=>{throw Error('启动失败')})])
  csrf=(await (await fetch(teacher+'/admin/api/status')).json()).csrf

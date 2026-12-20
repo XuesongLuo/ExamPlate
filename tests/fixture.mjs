@@ -8,6 +8,11 @@ import {strict as assert} from 'node:assert'
 export const binary=resolve(process.env.EXAMPLATE_BINARY||'target/x86_64-pc-windows-msvc/release/examplate.exe')
 export const teacher='http://127.0.0.1:8080'
 export const student='http://127.0.0.1:8081'
+// Offline acceptance tests launch the extracted binary in place, from a different cwd.
+export function cleanJudgeEnv(root){
+ const {SystemRoot,COMPUTERNAME}=process.env
+ return {SystemRoot,COMPUTERNAME,TEMP:root,TMP:root,PATH:join(SystemRoot,'System32')}
+}
 const roots=new Set()
 export function temp(){
  const path=mkdtempSync(join(tmpdir(),'考试系统 临时验证-'))

@@ -111,7 +111,11 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
         matches!(
             q.language.as_str(),
             "Java" | "Python" | "C++" | "C" | "Solidity"
-        ) && (q.language == "Solidity") == (q.mode == "多文件项目"),
+        ) && if q.language == "Solidity" {
+            matches!(q.mode.as_str(), "多文件项目" | "独立编程")
+        } else {
+            q.mode != "多文件项目"
+        },
         "请选择受支持的标准输入输出题或 Solidity 项目"
     );
     ensure!(
@@ -206,6 +210,7 @@ fn evaluate(c: &Config, q: &Code, output: &[Output], reference: bool) -> Result<
         );
         let status = match r.status.as_str() {
             "ok" if normalized(stdout) == normalized(&case.expected) => "通过",
+            "ok" if q.language == "Solidity" => "断言失败",
             "ok" => "输出错误",
             "compile" => "编译错误",
             "runtime" => "运行异常",

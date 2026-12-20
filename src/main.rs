@@ -19,6 +19,20 @@ fn main() -> Result<()> {
     {
         return backup::studio::engine::isolation::child();
     }
+    #[cfg(windows)]
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--prepare-tools")
+    {
+        let mut args = env::args_os().skip(2);
+        let kind = args.next().context("缺少工具类型")?;
+        let base = args.next().context("缺少输出目录")?;
+        ensure!(args.next().is_none(), "参数过多");
+        return backup::studio::engine::portable::prepare(
+            kind.to_str().context("工具类型无效")?,
+            std::path::Path::new(&base),
+        );
+    }
     serve()
 }
 
@@ -37,6 +51,10 @@ async fn serve() -> Result<()> {
             .await
             .context("请先关闭已启动的考试平台")?;
         let root = exe.parent().context("程序目录无效")?;
+        #[cfg(windows)]
+        if judge && let Err(e) = backup::studio::engine::chain::recover_startup() {
+            eprintln!("合约工作目录清理失败，保留人工阅卷：{e:#}");
+        }
         if judge && env::args_os().len() == 1 {
             let app = backup::studio::routes(root.join("ExamJudgeData"), exam::token()?)?;
             println!("ExamJudge 阅卷中心 http://127.0.0.1:8080/  按 Ctrl+C 退出");
