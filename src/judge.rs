@@ -19,6 +19,27 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 #[derive(Clone, Copy)]
 struct Archive(bool);
+// ExamPlate authors test cases only. Job operations belong to ExamJudge.
+pub fn cases(pool: SqlitePool) -> Router {
+    Router::new()
+        .route("/admin/api/cases", get(list).post(create))
+        .route("/admin/api/cases/{id}", get(case_detail))
+        .layer(axum::Extension(Archive(false)))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .with_state(pool)
+}
+async fn case_detail(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Response {
+    reply(
+        async {
+            let config: String = sqlx::query_scalar("SELECT config FROM judge_versions WHERE id=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+            Ok(json!({"config":serde_json::from_str::<Value>(&config)?,"jobs":[],"affected":[]}))
+        }
+        .await,
+    )
+}
 pub fn routes(pool: SqlitePool, archive: bool) -> Router {
     let app = Router::new();
     #[cfg(windows)]
@@ -298,11 +319,13 @@ async fn create(
                     .execute(&mut *tx)
                     .await?
                     .last_insert_rowid();
-            sqlx::query("INSERT INTO judge_jobs(version,digest) VALUES(?,?)")
-                .bind(version)
-                .bind(digest(data))
-                .execute(&mut *tx)
-                .await?;
+            if archive {
+                sqlx::query("INSERT INTO judge_jobs(version,digest) VALUES(?,?)")
+                    .bind(version)
+                    .bind(digest(data))
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
             Ok(json!({"id":version}))
         }

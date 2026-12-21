@@ -94,8 +94,10 @@ try{
  assert.equal(archive.status,200)
  const zip=await Zip.loadAsync(await archive.arrayBuffer())
  const mismatches=[]
+ const manifest=JSON.parse(await zip.file(/\/manifest\.json$/)[0].async('string'))
+ const paths=new Map(manifest.receipts.map(r=>[r.id,r.directory]))
  for(const c of clients){
-  const key='attempt-'+c.id
+  const key=paths.get(c.id)
   const answer=await zip.file(key+'/Q01/answer.txt')?.async('nodebuffer')
   const blank=await zip.file(key+'/Q02/answer.txt')?.async('nodebuffer')
   const metadata=JSON.parse(await zip.file(key+'/receipt.json').async('string'))

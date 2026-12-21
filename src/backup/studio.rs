@@ -66,7 +66,7 @@ async fn stats(dir: &Path) -> Result<Value> {
         .read_only(true)
         .connect()
         .await?;
-    let data:String=sqlx::query_scalar("SELECT json_object('title',title,'id',id,'ended',ends_at,'papers',(SELECT count(*) FROM receipts),'questions',(SELECT count(*) FROM exam_items),'total',(SELECT count(*) FROM grades),'done',(SELECT count(*) FROM grades WHERE status='已确认'),'check',(SELECT count(*) FROM grades WHERE status='需复核'),'draft',(SELECT count(*) FROM grades WHERE status='草稿')) FROM exams WHERE status='ended'").fetch_one(&mut db).await?;
+    let data:String=sqlx::query_scalar("SELECT json_object('title',title,'id',id,'ended',ends_at,'papers',(SELECT count(*) FROM receipts),'questions',(SELECT count(*) FROM snapshots WHERE attempt_id=(SELECT min(id) FROM attempts)),'total',(SELECT count(*) FROM snapshots),'done',(SELECT count(*) FROM grades WHERE status='已确认'),'check',(SELECT count(*) FROM grades WHERE status='需复核'),'draft',(SELECT count(*) FROM grades WHERE status='草稿')) FROM exams WHERE status='ended'").fetch_one(&mut db).await?;
     db.close().await?;
     Ok(serde_json::from_str(&data)?)
 }
@@ -144,7 +144,13 @@ async fn confirm(State(h): State<Hub>, Param(key): Param<String>) -> Response {
         async {
             let stage = take(&h, key).await?;
             let dir = exchange::commit(stage, &h.base)?;
-            Ok(json!({"key":dir.file_name().and_then(|n|n.to_str())}))
+            let key = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .context("档案编号错误")?
+                .to_owned();
+            let _ = workspace(&h, key.clone()).await?;
+            Ok(json!({"key":key}))
         }
         .await,
     )
@@ -162,6 +168,7 @@ async fn workspace(h: &Hub, key: String) -> Result<Router> {
         "工作库缺失"
     );
     let db = Storage::open(&dir).await?;
+    crate::marking::initialize_grades(&db.pool).await?;
     let backups = Backups::new(dir.clone(), root.join("backups"));
     let status = routes::TeacherStatus {
         data_dir: dir.display().to_string(),

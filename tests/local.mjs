@@ -33,7 +33,7 @@ try{
   {input:'2 3\n',expected:'5',rule:0,public:false,points:200},
   {input:'-2 6\n',expected:'4',rule:0,public:false,points:300}
  ]}
- for(let i=1;i<=4;i++)await admin('judge',{exam,item:'Q0'+i,config})
+ for(let i=1;i<=4;i++)await admin('cases',{exam,item:'Q0'+i,config})
  for(const op of ['publish','start'])await admin('exams/'+exam+'/'+op,{})
  for(const [i,value] of answers.entries()){
   const headers={'content-type':'application/json'}

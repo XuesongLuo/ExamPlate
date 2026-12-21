@@ -44,7 +44,7 @@ try{
  const {id:exam}=await admin('exams',{title:'Solidity 本地链 · 合成答卷',paper_id:paper.id,classes:['演示班'],minutes:30})
  for(const [i,names] of [['storage'],groups].entries()){
   const cases=names.map((input,rule)=>({input,expected:'PASS',public:false,rule,points:i?points[rule]:500}))
-  await admin('judge',{exam,item:'Q0'+(i+1),config:{image:'a'.repeat(64),memory:512,seconds:10,cases}})
+  await admin('cases',{exam,item:'Q0'+(i+1),config:{image:'a'.repeat(64),memory:512,seconds:10,cases}})
  }
  for(const op of ['publish','start'])await admin('exams/'+exam+'/'+op,{})
  for(const [i,value] of answers.entries()){

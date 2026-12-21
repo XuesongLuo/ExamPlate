@@ -61,3 +61,23 @@ export async function register(no){
  const a=await (await fetch(student+'/api/attempt',{headers:{cookie}})).json()
  return {headers:{cookie,'content-type':'application/json','x-session-tag':a.session_tag},attempt:a.attempt}
 }
+
+// Launch the same executable under its ExamJudge name after the exam server exits.
+export async function withJudge(exe,pkg,check){
+ const root=temp()
+ const path=join(root,'ExamJudge.exe')
+ copyFileSync(exe,path)
+ const proc=spawn(path,[pkg.target],{cwd:root,windowsHide:true})
+ proc.stderr.pipe(process.stderr)
+ const done=once(proc,'exit')
+ try{
+  await Promise.race([once(proc.stdout,'data',{signal:AbortSignal.timeout(12000)}),done.then(()=>{throw Error('ExamJudge 启动失败')})])
+  const info=await (await fetch(teacher+'/admin/api/status')).json()
+  assert.ok(info.exam_judge)
+  await check(info)
+ }finally{
+  if(proc.exitCode===null)proc.kill()
+  await done
+  clear(root)
+ }
+}

@@ -4,6 +4,8 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node tests/smoke.mjs --recovery --publishing --marking",
+    "test:order": "node tests/order.mjs",
+    "test:draw": "node tests/smoke.mjs --draw",
     "test:judge": "node tests/judge.mjs",
     "test:browser": "playwright install chromium"
   },

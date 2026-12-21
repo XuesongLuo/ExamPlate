@@ -194,8 +194,9 @@ async fn join(
             replace_session(&mut tx, id, &hash, t).await?
         }
     } else {
-        sqlx::query("INSERT INTO attempts(exam_id,student_no,class_name,name,session_hash,heartbeat) VALUES(?,?,?,?,?,?)")
+        let inserted=sqlx::query("INSERT INTO attempts(exam_id,student_no,class_name,name,session_hash,heartbeat) VALUES(?,?,?,?,?,?)")
  .bind(exam).bind(no).bind(class).bind(name).bind(&hash).bind(t).execute(&mut *tx).await?;
+        crate::bank::draw(&mut tx, exam, inserted.last_insert_rowid()).await?;
     }
     // The browser holds one student cookie. Retire the previous exam session
     // atomically when issuing a replacement for another exam.
@@ -264,9 +265,9 @@ async fn attempt(State(pool): State<SqlitePool>, h: HeaderMap) -> Result<Respons
         ])
     } else {
         let data: Vec<String> = sqlx::query_scalar(
-            "SELECT public_json FROM exam_items WHERE exam_id=? ORDER BY position",
+            "SELECT public_json FROM student_items WHERE attempt_id=? ORDER BY position",
         )
-        .bind(a.exam_id)
+        .bind(a.id)
         .fetch_all(&mut *tx)
         .await?;
         Value::Array(
@@ -375,8 +376,8 @@ async fn save(
         }
     } else {
         let kinds: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT item_id,kind,public_json FROM exam_items WHERE exam_id=?")
-                .bind(a.exam_id)
+            sqlx::query_as("SELECT item_id,kind,public_json FROM student_items WHERE attempt_id=?")
+                .bind(a.id)
                 .fetch_all(&mut *tx)
                 .await?;
         if !kinds.iter().any(|(id, ..)| *id == b.current_item_id) {

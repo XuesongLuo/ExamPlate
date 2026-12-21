@@ -14,27 +14,13 @@ const group=ref(''),filter=ref(''),anonymous=ref(false),question=ref(0),index=re
 const error=ref(''),busy=ref(false),message=ref(''),fileId=ref(''),view=ref('差异')
 const scores=ref<(string|number)[]>([]),notes=ref<Note[]>([]),comment=ref(''),reason=ref(''),line=ref(1),note=ref('')
 const all=computed(()=>papers.value.filter(p=>!group.value||p.student.class_name===group.value))
-const portablePath=ref('')
-const exchange=ref<{target:string,manifest:{exam:{questions:number,case_versions:number},snapshot:{created:number,counts:{receipts:number}}}}>()
 const progress=computed(()=>papers.value[0]?.items.map((it,i)=>{
  const rows=all.value.map(p=>p.items[i].grade.status)
- return {id:it.item_id,pending:rows.filter(s=>s!=='已确认').length,check:rows.filter(s=>s==='需复核').length}
+ return {id:'第'+(i+1)+'题',pending:rows.filter(s=>s!=='已确认').length,check:rows.filter(s=>s==='需复核').length}
 })??[])
 const remaining=computed(()=>progress.value.reduce((n,x)=>n+x.pending,0))
 function jump(i:number,status:string){
  guard(()=>{question.value=i;filter.value=status;resume()})
-}
-async function pack(standard=false){
- if(!confirm('打包整个场次（含全部班级、姓名、答卷、参考答案及已保存评分）。请使用受保护的介质，后续只在一份工作库中阅卷。继续吗？'))return
- busy.value=true
- portablePath.value=error.value=''
- exchange.value=undefined
- try{
-  const r=await api(url.value+(standard?'/examzip':'/portable'),'POST',{},props.csrf,undefined,180000)
-  if(standard)exchange.value=r
-  else portablePath.value=r.target
- }catch(e){error.value=String(e)}
- finally{busy.value=false}
 }
 const list=computed(()=>all.value.filter(p=>{
  const it=p.items[question.value]
@@ -125,7 +111,7 @@ async function load(){
  }catch(e){error.value=String(e)}
  finally{busy.value=false}
 }
-function changeExam(){exchange.value=undefined;portablePath.value='';papers.value=[];absent.value=[];events.value=[];group.value=filter.value='';question.value=0;void load()}
+function changeExam(){papers.value=[];absent.value=[];events.value=[];group.value=filter.value='';question.value=0;void load()}
 onMounted(async()=>{
  try{
   const data=await api(props.prefix+'/admin/api/sample/monitor')
@@ -185,25 +171,12 @@ async function save(status:string,next=false){
   <nav v-else>
    <select :value="exam" aria-label="阅卷场次" @change="change($event,exam,v=>{exam=Number(v);changeExam()})" :disabled="busy"><option v-for="e in exams" :key="e.id" :value="e.id">#{{e.id}} {{e.title}}</option></select>
    <button class="alt" @click="guard(load)" :disabled="busy">重新读取</button>
-   <a :href="url+'/export'">成绩与评分明细 XLSX</a><a v-if="portable" :href="url+'/archive'">全场答卷 ZIP</a>
+   <template v-if="papers.length&&papers.every(p=>p.items.length&&p.items.every(i=>i.grade.status==='已确认'&&i.grade.total!=null))&&!modified">
+    <a :href="url+'/export'">成绩与评分明细 XLSX</a>
+    <a :href="url+'/archive'">已评分答卷 ZIP</a>
+   </template>
+   <small v-else>全场评分确认并保存后，可导出成绩和已评分答卷。</small>
   </nav>
-  <div v-if="!portable&&papers.length&&exams.find(e=>e.id===exam)?.status==='ended'">
-   <div class="progress">
-    <strong>离场前保存答卷 · 全场已收 {{papers.length}} 份 · 每份 {{papers[0].items.length}} 题</strong>
-    <p><button :disabled="busy||modified" @click="pack(true)">导出 ExamJudge 考试包</button>　含参考答案、评分细则及已有用例，未加密。请仅供教师使用。</p>
-    <div v-if="exchange" role="status" style="overflow-wrap:anywhere">
-     <b>校验通过 · {{exchange.manifest.snapshot.counts.receipts}} 份 · {{exchange.manifest.exam.questions}} 题 · 用例版本 {{exchange.manifest.exam.case_versions}} 个</b>
-     <p>{{new Date(exchange.manifest.snapshot.created*1000).toLocaleString()}}　{{exchange.target}}</p>
-     将此文件复制到受保护的外部介质，在办公电脑上拖到 ExamJudge.exe 即可阅卷。
-    </div>
-    <p><a :href="url+'/archive'">下载全场答卷 ZIP</a>　包含学生逐题答案、编程源码、交卷回执和收卷清单。</p>
-    重置前请从外部介质核对文件。普通 ZIP 可查看「收卷清单.txt」并抽查答案，使用 ExamJudge 改分请带走 .examzip 文件。
-   </div>
-   <button :disabled="busy||modified" @click="pack()">生成单场阅卷包</button>
-   <small>　未安装 ExamJudge 时，可选此带程序的文件夹。请先保存修改。阅卷包包含本场所有班级的敏感数据，未加密。</small>
-   <p v-if="portablePath" role="status" style="overflow-wrap:anywhere">已生成 {{portablePath}}<br>将整个文件夹复制到办公电脑本地，双击 ExamReview.exe，浏览器打开 http://127.0.0.1:8080/ 。</p>
-  </div>
-  <p v-if="!portable&&exam&&exams.find(e=>e.id===exam)?.status==='running'">考试尚未结束。收卷后请点「重新读取」再下载最终答卷。</p>
   <details v-if="papers.length" class="progress">
    <summary>{{group||'全部班级'}} · {{all.length}} 份答卷 · 剩余 {{remaining}} 个评分项 · 按题查看进度</summary>
    <nav v-for="(r,i) in progress" :key="r.id">
@@ -217,7 +190,7 @@ async function save(status:string,next=false){
   <p v-if="!papers.length">当前没有已交答卷。</p>
   <nav v-else :inert="busy">
    <select aria-label="阅卷班级" :value="group" @change="change($event,group,v=>{group=v;resume()})"><option value="">全部班级</option><option v-for="g in new Set(papers.map(p=>p.student.class_name))" :key="g">{{g}}</option></select>
-   <select aria-label="阅卷题号" :value="question" @change="change($event,question,v=>{question=Number(v);resume()})"><option v-for="(it,i) in papers[0].items" :key="it.item_id" :value="i">{{it.item_id}} {{JSON.parse(it.private_json).kind}}</option></select>
+   <select aria-label="阅卷题号" :value="question" @change="change($event,question,v=>{question=Number(v);resume()})"><option v-for="(it,i) in papers[0].items" :key="it.item_id" :value="i">第{{i+1}}题 {{JSON.parse(it.private_json).kind}}</option></select>
    <select aria-label="阅卷状态" :value="filter" @change="change($event,filter,v=>{filter=v;resume()})"><option value="">全部状态</option><option v-for="s in ['待阅','已确认','未作答','需复核','草稿']" :key="s">{{s}}</option></select>
    <label><input type="checkbox" v-model="anonymous">匿名显示</label>
    <b>待阅 {{all.length-count('已确认')}} · 已阅 {{count('已确认')}} · 需复核 {{count('需复核')}}</b>

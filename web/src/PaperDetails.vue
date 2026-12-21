@@ -2,10 +2,11 @@
 import {ref,onMounted,computed} from 'vue'
 import type {Code} from './coding'
 type Item={code:string,course:string,kind:string,prompt:string,options:string[],points:number,answer:string,analysis:string,coding?:Code}
-const props=defineProps<{title:string,items:Item[]}>()
+const props=defineProps<{title:string,items:Item[],rules?:{kind:string,points:number,count:number}[]}>()
 defineEmits<{close:[]}>()
 const dialog=ref<HTMLDialogElement>()
 const reveal=ref(false)
+const ordered=computed(()=>props.rules?.flatMap(r=>props.items.filter(q=>q.kind===r.kind&&q.points===r.points))??props.items)
 const total=computed(()=>props.items.reduce((sum,q)=>sum+q.points,0)/100)
 onMounted(()=>dialog.value?.showModal())
 </script>
@@ -14,12 +15,16 @@ onMounted(()=>dialog.value?.showModal())
   <div class="bar">
    <div class="line"><h2 id="detail-title">{{title}}</h2><button class="alt" @click="dialog?.close()">关闭</button></div>
    <div class="line">
-    <b>{{items.length}} 题 · 总分 {{total}}</b>
+    <template v-if="rules">
+     <b>随机卷 · 候选 {{items.length}} 题 · 每人 {{rules.reduce((n,r)=>n+r.count,0)}} 题 · 总分 {{rules.reduce((n,r)=>n+r.points*r.count,0)/100}}</b>
+     <span v-for="r in rules" :key="r.kind+r.points">{{r.kind}} {{r.points/100}} 分 × {{r.count}}</span>
+    </template>
+    <b v-else>{{items.length}} 题 · 总分 {{total}}</b>
     <label><input type="checkbox" v-model="reveal">显示答案、解析和评分细则</label>
     <slot/>
    </div>
   </div>
-  <article v-for="(q,i) in items" :key="q.code">
+  <article v-for="(q,i) in ordered" :key="q.code">
    <div class="line"><strong>{{i+1}}. {{q.kind}} · {{q.points/100}} 分</strong><span>{{q.course}} · {{q.code}}</span></div>
    <p>{{q.prompt}}</p>
    <p v-if="q.kind==='判断'">对　/　错</p>

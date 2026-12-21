@@ -4,6 +4,7 @@ import {api,time} from './api'
 import {loadStatus,type Status} from './status'
 import Studio from './Studio.vue'
 import Backup from './Backup.vue'
+import Collection from './Collection.vue'
 import Judge from './Judge.vue'
 const copied=ref('')
 async function copy(){
@@ -104,12 +105,13 @@ onMounted(()=>{
  <Studio v-if="info?.studio" :csrf="info.csrf!"/>
  <template v-else>
  <header class="teacher-head"><strong><span class="logo">考</span> 机房考试</strong>
-  <nav aria-label="教师功能"><button v-for="p in info?.portable?(info.exam_judge?['阅卷','判题','备份']:['阅卷','备份']):['监考','题库','导入','组卷','试卷','考试','阅卷','判题','备份']" :key="p" :class="{alt:page!==p}" @click="navigate(p)">{{p}}</button></nav><span>{{info?.portable?'离线阅卷 · 仅本机':'教师端'}}</span></header>
+  <nav aria-label="教师功能"><button v-for="p in info?.portable?(info.exam_judge?['阅卷','判题','备份']:['阅卷','备份']):['监考','题库','导入','组卷','试卷','考试','测试用例','收卷与导出','备份']" :key="p" :class="{alt:page!==p}" @click="navigate(p)">{{p}}</button></nav><span>{{info?.portable?'离线阅卷 · 仅本机':'教师端'}}</span></header>
  <main :class="{monitor:page==='监考'}">
   <p v-if="info?.portable">评分保存到 {{info.data_dir}}。请定期备份，关闭程序后再移动整个目录。</p>
   <Backup :portable="info?.portable" v-if="info" :page="page" :csrf="info.csrf!" :data="info.data_dir!"/>
-  <Judge v-if="info&&page==='判题'" :portable="info.portable" :csrf="info.csrf!"/>
-  <div v-if="info&&!info.portable" v-show="!['监考','阅卷','备份','判题'].includes(page)"><Library :page="page" :csrf="info.csrf!" @go="navigate"/></div>
+  <Judge v-if="info&&(page==='判题'||page==='测试用例')" :portable="info.portable" :csrf="info.csrf!"/>
+  <div v-if="info&&!info.portable" v-show="!['监考','测试用例','收卷与导出','阅卷','备份','判题'].includes(page)"><Library :page="page" :csrf="info.csrf!" @go="navigate"/></div>
+  <Collection v-if="info&&!info.portable&&page==='收卷与导出'" :csrf="info.csrf!"/>
   <Review :portable="info?.portable" ref="review" v-if="info&&page==='阅卷'" :csrf="info.csrf!" />
   <template v-if="page==='监考'">
    <div class="line heading">

@@ -24,7 +24,7 @@ pub(super) struct Envelope {
     snapshot: Manifest,
 }
 
-async fn describe(path: &Path, info: &Manifest) -> Result<Exam> {
+async fn describe(path: &Path, info: &Manifest, legacy: bool) -> Result<Exam> {
     ensure!(
         info.counts.exams == 1
             && info.counts.receipts > 0
@@ -37,18 +37,26 @@ async fn describe(path: &Path, info: &Manifest) -> Result<Exam> {
         .read_only(true)
         .connect()
         .await?;
+    // Read fixed papers from pre-draw packages without modifying the signed-off snapshot.
+    if legacy {
+        sqlx::query("CREATE TEMP VIEW student_items AS SELECT a.id AS attempt_id,i.item_id FROM attempts a JOIN exam_items i ON i.exam_id=a.exam_id").execute(&mut db).await?;
+    }
     let (id,title,ends_at,questions,roster,case_versions):(i64,String,i64,i64,i64,i64)=sqlx::query_as(
-        "SELECT id,title,ends_at,(SELECT count(*) FROM exam_items),(SELECT count(*) FROM roster),(SELECT count(*) FROM judge_versions) FROM exams WHERE status='ended' AND sample=0")
+        "SELECT id,title,ends_at,(SELECT count(*) FROM student_items WHERE attempt_id=(SELECT min(id) FROM attempts)),(SELECT count(*) FROM roster),(SELECT count(*) FROM judge_versions) FROM exams WHERE status='ended' AND sample=0")
         .fetch_one(&mut db).await.context("需要已结束的正式场次")?;
-    let valid:i64=sqlx::query_scalar("SELECT count(*) FROM grades g JOIN snapshots s USING(attempt_id,item_id) JOIN attempts a ON a.id=g.attempt_id JOIN exam_items i ON i.exam_id=a.exam_id AND i.item_id=g.item_id").fetch_one(&mut db).await?;
+    let valid: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM snapshots s JOIN student_items i USING(attempt_id,item_id)",
+    )
+    .fetch_one(&mut db)
+    .await?;
     ensure!(
         questions > 0
-            && valid == info.counts.grades
+            && (info.counts.grades == 0 || valid == info.counts.grades)
             && valid
                 == questions
                     .checked_mul(info.counts.receipts)
                     .context("数量越界")?,
-        "试题与逐题评分记录不一致"
+        "试题、答卷或历史评分记录不一致"
     );
     let mut last = 0;
     loop {
@@ -97,12 +105,8 @@ async fn write_package(ctx: Backups, id: i64) -> Result<Value> {
     let snapshot = extract_exam(&ctx, id, tmp.path()).await?;
     let path = tmp.path().join("review.db");
     ensure!(path.metadata()?.len() <= MAX, "单场数据库超过 1 GiB");
-    let exam = describe(&path, &snapshot).await?;
-    let target = ctx.dir.join(format!(
-        "exam-{id}-{}-{}.examzip",
-        snapshot.created,
-        &snapshot.sha256[..12]
-    ));
+    let exam = describe(&path, &snapshot, false).await?;
+    let stem = format!("{}_离线评分", crate::marking::export_name(&exam.title));
     let manifest = Envelope {
         format: FORMAT.into(),
         version: 1,
@@ -122,7 +126,19 @@ async fn write_package(ctx: Backups, id: i64) -> Result<Value> {
         check.snapshot.sha256 == manifest.snapshot.sha256,
         "写入后校验失败"
     );
-    out.persist_noclobber(&target)?;
+    let mut target = ctx.dir.join(format!("{stem}.examzip"));
+    let mut number = 1;
+    loop {
+        match out.persist_noclobber(&target) {
+            Ok(_) => break,
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                target = ctx.dir.join(format!("{stem} ({number}).examzip"));
+                out = e.file;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(json!({"target":target,"manifest":manifest}))
 }
 
@@ -201,14 +217,20 @@ pub(super) async fn prepare(source: &Path, base: &Path) -> Result<Preview> {
         .read_only(true)
         .connect()
         .await?;
-    ensure!(
-        schema(&mut actual).await? == schema(&mut expected).await?,
-        "数据库结构不兼容"
-    );
+    let actual_schema = schema(&mut actual).await?;
+    let legacy = actual_schema != schema(&mut expected).await?;
+    if legacy {
+        // Only accept the exact previous schema. Storage::open migrates the working copy.
+        let mut previous = sqlx::migrate!();
+        previous.migrations.to_mut().retain(|m| m.version <= 8);
+        let mut old = SqliteConnection::connect("sqlite::memory:").await?;
+        previous.run(&mut old).await?;
+        ensure!(actual_schema == schema(&mut old).await?, "数据库结构不兼容");
+    }
     actual.close().await?;
     verify(&db, &m.snapshot.counts).await?;
     ensure!(
-        describe(&db, &m.snapshot).await? == m.exam,
+        describe(&db, &m.snapshot, legacy).await? == m.exam,
         "场次清单与答卷数据不符"
     );
     Ok(Preview {
@@ -241,4 +263,19 @@ pub(super) fn commit(stage: Preview, base: &Path) -> Result<PathBuf> {
         fs::rename(tmp.path(), &target)?;
     }
     Ok(target)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fixed_paper_exchange_compatibility() -> Result<()> {
+    let fixture = Path::new("reports/阅卷中心-20261220/本机判题演示.examzip");
+    let tmp = tempfile::tempdir()?;
+    let root = import(fixture, tmp.path()).await?;
+    let db = crate::storage::Storage::open(&root.join("work")).await?;
+    let size: i64 = sqlx::query_scalar("SELECT count(*) FROM student_items")
+        .fetch_one(&db.pool)
+        .await?;
+    ensure!(size > 0, "旧试卷缺少试题");
+    db.pool.close().await;
+    Ok(())
 }

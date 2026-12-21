@@ -26,6 +26,7 @@ pub fn routes(pool: SqlitePool) -> Router {
         .route("/admin/api/exams/{id}/edit", post(edit_plan))
         .route("/admin/api/exams/{id}/cancel", post(cancel))
         .route("/admin/api/exams/{id}/restore", post(restore))
+        .route("/admin/api/exams/{id}/order", post(reorder))
         .route("/admin/api/exams/{id}/publish", post(publish))
         .route("/admin/api/exams/{id}/start", post(start))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
@@ -451,6 +452,7 @@ async fn question(State(pool): State<SqlitePool>, Json(edit): Json<Edit>) -> Rep
 }
 #[derive(FromRow, Serialize)]
 struct Summary {
+    randomized: bool,
     count: i64,
     uses: i64,
     id: i64,
@@ -488,7 +490,7 @@ async fn library(State(pool): State<SqlitePool>) -> Reply {
         bank.push(json!({"q":q,"enabled":enabled,"revision":revision}));
     }
     let papers: Vec<Summary> =
-        sqlx::query_as("SELECT id,title,total_cents,json_array_length(questions) AS count, (SELECT count(*) FROM exams WHERE paper_id=papers.id AND cancelled_at IS NULL) AS uses FROM papers ORDER BY id DESC")
+        sqlx::query_as("SELECT id,title,total_cents,(SELECT size FROM paper_sizes WHERE id=papers.id) AS count, rules IS NOT NULL AS randomized, (SELECT count(*) FROM exams WHERE paper_id=papers.id AND cancelled_at IS NULL) AS uses FROM papers ORDER BY id DESC")
             .fetch_all(&pool)
             .await?;
     let lists: Vec<List> = sqlx::query_as("SELECT id,name FROM rosters ORDER BY id DESC")
@@ -510,17 +512,53 @@ async fn snapshot(db: &mut SqliteConnection, id: i64) -> Result<Vec<Question>> {
 }
 async fn paper_detail(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Reply {
     let mut db = pool.acquire().await?;
-    Ok(Json(json!({"items":snapshot(&mut db,id).await?})))
+    let rules: Option<String> = sqlx::query_scalar("SELECT rules FROM papers WHERE id=?")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?
+        .flatten();
+    Ok(Json(
+        json!({"items":snapshot(&mut db,id).await?,"rules":rules.as_deref().map(decode::<Vec<Rule>>).transpose()?}),
+    ))
 }
 
 #[derive(Deserialize)]
 struct Selection {
+    rules: Option<Vec<Rule>>,
     source_id: Option<i64>,
     title: String,
     items: Vec<Question>,
 }
-async fn paper(State(pool): State<SqlitePool>, Json(s): Json<Selection>) -> Reply {
-    if !label(&s.title) || s.items.is_empty() || s.items.len() > 200 {
+// Allocate integer cents by cumulative weight, reserving one cent for each criterion.
+fn scale_rubric(code: &mut crate::coding::Code, points: i64) -> Result<()> {
+    let sum: i64 = code.rubric.iter().map(|r| r.points).sum();
+    if sum != points {
+        let n = code.rubric.len() as i64;
+        if points < n || sum <= 0 {
+            return Err("编程题分值不足，每个评分项至少需要 0.01 分".into());
+        }
+        let mut weight = 0;
+        let mut allocated = 0;
+        for (i, r) in code.rubric.iter_mut().enumerate() {
+            weight += r.points;
+            let target =
+                ((weight * points + sum / 2) / sum).clamp(allocated + 1, points - n + i as i64 + 1);
+            r.points = target - allocated;
+            allocated = target;
+        }
+    }
+    code.check(points, true)?;
+    Ok(())
+}
+
+async fn paper(State(pool): State<SqlitePool>, Json(mut s): Json<Selection>) -> Reply {
+    if let Some(rules) = &mut s.rules {
+        // Unused pools are not part of the paper, including its test case catalog.
+        s.items
+            .retain(|q| !rules.iter().any(|r| r.count == 0 && r.matches(q)));
+        rules.retain(|r| r.count != 0);
+    }
+    if !label(&s.title) || s.items.is_empty() || (s.rules.is_none() && s.items.len() > 200) {
         return Err("请输入标题并选择 1 至 200 题".into());
     }
     let mut tx = pool.begin().await?;
@@ -531,9 +569,6 @@ async fn paper(State(pool): State<SqlitePool>, Json(s): Json<Selection>) -> Repl
     let mut seen = HashSet::new();
     let mut total = 0;
     for q in &s.items {
-        if let Some(c) = &q.coding {
-            c.check(q.points, true)?
-        }
         if !seen.insert(&q.code) || !(1..=100_000_000).contains(&q.points) {
             return Err("题号重复或分值无效".into());
         }
@@ -558,10 +593,40 @@ async fn paper(State(pool): State<SqlitePool>, Json(s): Json<Selection>) -> Repl
         }
         total += q.points;
     }
-    let id = sqlx::query("INSERT INTO papers(title,questions,total_cents) VALUES (?,?,?)")
+    if let Some(rules) = &s.rules {
+        let mut covered = 0;
+        let mut size = 0;
+        let mut groups = HashSet::new();
+        total = 0;
+        for rule in rules {
+            let available = s.items.iter().filter(|q| rule.matches(q)).count();
+            if rule.kind != "编程" && groups.iter().any(|(kind, _)| *kind == &rule.kind) {
+                return Err("同一种非编程题应使用统一分值".into());
+            }
+            if rule.count == 0
+                || rule.count > available
+                || !groups.insert((&rule.kind, rule.points))
+            {
+                return Err("抽题数量超出范围或规则重复".into());
+            }
+            size += rule.count;
+            covered += available;
+            total += rule.points * rule.count as i64;
+        }
+        if covered != s.items.len() || !(1..=200).contains(&size) {
+            return Err("请为所有候选题设置抽题规则，每份试卷限 1 至 200 题".into());
+        }
+    }
+    for q in &mut s.items {
+        if let Some(c) = &mut q.coding {
+            scale_rubric(c, q.points)?;
+        }
+    }
+    let id = sqlx::query("INSERT INTO papers(title,questions,total_cents,rules) VALUES (?,?,?,?)")
         .bind(s.title)
         .bind(encode(&s.items)?)
         .bind(total)
+        .bind(s.rules.as_ref().map(encode).transpose()?)
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
@@ -696,6 +761,56 @@ async fn set_cancelled(pool: SqlitePool, id: i64, revision: i64, cancelled: bool
     Ok(Json(json!({"ok":true})))
 }
 
+#[derive(Deserialize)]
+struct Order {
+    revision: i64,
+    kinds: Vec<String>,
+}
+
+// Only the rule order changes. Keep positional IDs stable for any configured test cases.
+async fn reorder(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Json(order): Json<Order>,
+) -> Reply {
+    let mut tx = pool.begin().await?;
+    let (paper, raw): (i64, String) = sqlx::query_as(
+        "SELECT p.id,p.rules FROM exams e JOIN papers p ON p.id=e.paper_id
+         WHERE e.id=? AND e.status='draft' AND e.cancelled_at IS NULL
+         AND e.plan_revision=? AND p.rules IS NOT NULL",
+    )
+    .bind(id)
+    .bind(order.revision)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(STALE)?;
+    let mut rules: Vec<Rule> = decode(&raw)?;
+    let kinds: HashSet<_> = rules.iter().map(|r| &r.kind).collect();
+    if kinds.len() != order.kinds.len() || kinds != order.kinds.iter().collect() {
+        return Err("题型顺序必须完整且不能重复".into());
+    }
+    rules.sort_by_key(|r| order.kinds.iter().position(|k| k == &r.kind));
+    if encode(&rules)? == raw {
+        return Ok(Json(json!({"paper_id":paper})));
+    }
+    let next = sqlx::query(
+        "INSERT INTO papers(title,questions,total_cents,rules)
+        SELECT title,questions,total_cents,? FROM papers WHERE id=?",
+    )
+    .bind(encode(&rules)?)
+    .bind(paper)
+    .execute(&mut *tx)
+    .await?
+    .last_insert_rowid();
+    let updated=sqlx::query("UPDATE exams SET paper_id=?,plan_revision=plan_revision+1 WHERE id=? AND status='draft' AND plan_revision=? AND cancelled_at IS NULL")
+        .bind(next).bind(id).bind(order.revision).execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err(STALE.into());
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"paper_id":next})))
+}
+
 async fn publish(
     State(pool): State<SqlitePool>,
     Path(id): Path<i64>,
@@ -807,6 +922,126 @@ fn read_extras(
                     default_open: v[4] == "是",
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Rule {
+    kind: String,
+    points: i64,
+    count: usize,
+}
+impl Rule {
+    fn matches(&self, q: &Question) -> bool {
+        self.kind == q.kind && self.points == q.points
+    }
+}
+
+fn shuffle<T>(values: &mut [T]) -> Option<()> {
+    for i in (1..values.len()).rev() {
+        let n = i as u64 + 1;
+        let mut r = getrandom::u64().ok()?;
+        while r < n.wrapping_neg() % n {
+            r = getrandom::u64().ok()?;
+        }
+        values.swap(i, (r % n) as usize);
+    }
+    Some(())
+}
+
+fn shuffle_choices(q: &mut Question) -> Option<()> {
+    let mut order = [0, 1, 2, 3];
+    shuffle(&mut order)?;
+    let labels = ["A", "B", "C", "D"];
+    q.options = order.map(|i| q.options[i].clone());
+    q.answer = (0..4)
+        .filter(|&i| q.answer.split(',').any(|key| key == labels[order[i]]))
+        .map(|i| labels[i])
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(())
+}
+
+// Freeze both sides of the paper in the registration transaction.
+pub(crate) async fn draw(
+    db: &mut SqliteConnection,
+    exam: i64,
+    attempt: i64,
+) -> std::result::Result<(), sqlx::Error> {
+    let Some(raw) = sqlx::query_scalar::<_, String>(
+        "SELECT rules FROM papers p JOIN exams e ON e.paper_id=p.id WHERE e.id=? AND rules IS NOT NULL",
+    )
+    .bind(exam)
+    .fetch_optional(&mut *db)
+    .await?
+    else {
+        return Ok(());
+    };
+    let invalid = || sqlx::Error::Protocol("无法生成随机试卷".into());
+    let rules: Vec<Rule> = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    for rule in rules {
+        let mut ids: Vec<String> = sqlx::query_scalar(
+            "SELECT item_id FROM exam_items WHERE exam_id=? AND kind=? AND points=?",
+        )
+        .bind(exam)
+        .bind(&rule.kind)
+        .bind(rule.points)
+        .fetch_all(&mut *db)
+        .await?;
+        if ids.len() < rule.count {
+            return Err(invalid());
+        }
+        shuffle(&mut ids).ok_or_else(invalid)?;
+        if sections.last().is_none_or(|(kind, _)| kind != &rule.kind) {
+            sections.push((rule.kind, Vec::new()));
+        }
+        sections
+            .last_mut()
+            .ok_or_else(invalid)?
+            .1
+            .extend(ids.into_iter().take(rule.count));
+    }
+    let mut position = 0;
+    for (kind, mut ids) in sections {
+        // Mix all point bands within a type without changing its allocated total.
+        shuffle(&mut ids).ok_or_else(invalid)?;
+        for id in ids {
+            let (public, private): (String, String) = sqlx::query_as(
+                "SELECT public_json,private_json FROM exam_items WHERE exam_id=? AND item_id=?",
+            )
+            .bind(exam)
+            .bind(&id)
+            .fetch_one(&mut *db)
+            .await?;
+            let (public, private) = if matches!(kind.as_str(), "单选" | "多选") {
+                let mut data: Value = serde_json::from_str(&public).map_err(|_| invalid())?;
+                let mut q: Question = serde_json::from_str(&private).map_err(|_| invalid())?;
+                shuffle_choices(&mut q).ok_or_else(invalid)?;
+                data["options"] = json!(q.options);
+                (data.to_string(), json!(q).to_string())
+            } else {
+                (public, private)
+            };
+            sqlx::query("INSERT INTO drawn_items VALUES(?,?,?,?,?,?)")
+                .bind(attempt)
+                .bind(position)
+                .bind(&id)
+                .bind(&kind)
+                .bind(public)
+                .bind(private)
+                .execute(&mut *db)
+                .await?;
+            if position == 0 {
+                sqlx::query("UPDATE attempts SET current_item_id=? WHERE id=?")
+                    .bind(id)
+                    .bind(attempt)
+                    .execute(&mut *db)
+                    .await?;
+            }
+            position += 1;
         }
     }
     Ok(())

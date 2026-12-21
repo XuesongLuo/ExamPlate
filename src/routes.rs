@@ -75,7 +75,7 @@ pub fn teacher(
         if status.exam_judge {
             review.merge(crate::judge::routes(pool.clone(), true))
         } else {
-            review
+            Router::new()
         }
     } else {
         crate::marking::routes(pool.clone())
@@ -86,8 +86,8 @@ pub fn teacher(
             get(exam::monitor).with_state(pool),
         )
     } else {
-        app.merge(crate::judge::routes(pool.clone(), false))
-            .merge(crate::bank::routes(pool.clone()))
+        app.merge(crate::bank::routes(pool.clone()))
+            .merge(crate::judge::cases(pool.clone()))
             .merge(exam::teacher(pool))
             .merge(backups.package_routes())
     };

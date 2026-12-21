@@ -39,6 +39,11 @@ export async function checkArchive(root,file,other,exam,config,mockAI){
   const path=k=>'/w/'+k+'/admin/api/'
   const base=path(key),judge=base+'judge',peer=path(otherKey)+'judge'
   const review=()=>request(base+'exams/'+exam+'/review')
+  const confirm=async p=>{
+   const r=await fetch(teacher+base+'attempts/'+p.student.id+'/grades',{method:'PUT',headers:{'content-type':'application/json','x-csrf-token':csrf},body:JSON.stringify({item_id:'Q01',version:0,status:'已确认',scores:[400,200],notes:[],comment:'',reason:'教师核对'})})
+   assert.ok(r.ok,await r.text())
+  }
+  await confirm((await review()).papers[0])
   const old=await review()
   const create={exam,item:'Q01',config:{...config,environment:'f'.repeat(64),image:undefined}}
   const {id}=await request(judge,create)
@@ -107,6 +112,7 @@ export async function checkArchive(root,file,other,exam,config,mockAI){
   assert.equal(second.eligible,1)
   await assert.rejects(request(judge+'/ai/'+first.id,{}),/仅可复核/)
   if(mockAI){
+   await assert.rejects(request(judge+'/ai/'+second.id,{}))
    await request(judge+'/ai/'+second.id,{})
    assert.equal((await detail()).jobs.find(j=>j.id===second.id).ai[0].cents,450)
   }
@@ -128,13 +134,16 @@ export async function checkArchive(root,file,other,exam,config,mockAI){
   assert.deepEqual(item.grade,old.papers[0].items[0].grade)
   assert.equal(saved.papers[1].items[0].suggestion,'[400,null]')
   assert.equal(saved.papers[1].items[0].grade.total,null)
+  assert.equal((await fetch(teacher+base+'exams/'+exam+'/export')).status,409)
+  await confirm(saved.papers[1])
+  const final=await review()
   const book=await Zip.loadAsync(await (await fetch(teacher+base+'exams/'+exam+'/export')).arrayBuffer())
   const xml=await book.file('xl/worksheets/sheet2.xml').async('string')
   assert.match(xml,/<c r="F2"[^>]*><v>4<\/v>/)
   assert.match(xml,/<c r="L2"[^>]*><v>3<\/v>/)
   await browser.close();browser=null
   await kill();await boot()
-  assert.deepEqual(await review(),saved)
+  assert.deepEqual(await review(),final)
   await assert.rejects(act('import',newer),/已导入/)
   assert.deepEqual((await detail()).jobs.filter(j=>j.student==='0001').map(j=>j.round),[4,3,2,1])
   assert.equal((await request(peer+'/'+id)).jobs[0].state,'已派发')

@@ -93,6 +93,9 @@ async fn serve() -> Result<()> {
         };
 
         let db = storage::Storage::open(&dir).await?;
+        if judge {
+            crate::marking::initialize_grades(&db.pool).await?;
+        }
         let backups = backup::Backups::new(dir.clone(), root.join("backups"));
         let status = routes::TeacherStatus {
             data_dir: dir.display().to_string(),

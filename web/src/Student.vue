@@ -439,7 +439,7 @@ onMounted(()=>{
       <button class="alt" :disabled="position<=0" @click="jump(cards[position-1].a.item_id)">上一题</button>
       <button class="alt" :disabled="position>=cards.length-1" @click="jump(cards[position+1].a.item_id)">下一题</button>
      </div>
-    <div class="line"><h2>{{item.id}}　{{item.title}} {{item.points?item.points/100+' 分':''}}</h2>
+    <div class="line"><h2>Q{{String(position+1).padStart(2,'0')}}　{{item.title}} {{item.points?item.points/100+' 分':''}}</h2>
      <button class="alt" :disabled="!seconds" @click="current.flagged=!current.flagged;edit();flush()">{{current.flagged?'取消标记':'☆ 标记本题'}}</button>
     </div>
     <p style="white-space:pre-wrap">{{item.prompt}}</p><pre v-if="item.example">{{item.example}}</pre>

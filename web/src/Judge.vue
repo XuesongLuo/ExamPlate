@@ -9,7 +9,7 @@ type Job={name:string,student:string,grade:string,eligible:number,ai:{rule:numbe
 type Case={rule:number,input:string,expected:string,points:number,public:boolean}
 type Config={environment?:string,image?:string,memory:number,seconds:number,cases:Case[]}
 type Detail={config:Config,jobs:Job[],affected:[number,string,boolean][]}
-const base=(props.prefix??'')+'/admin/api/judge'
+const base=(props.prefix??'')+(props.portable?'/admin/api/judge':'/admin/api/cases')
 const windows=ref(false)
 function phase(p:Phase){
  return p.status+' · '+p.ms+' ms · 峰值 '+(p.memory==null?'不可用':(p.memory/1048576).toFixed(1)+' MiB')+' · '+p.processes+' 个进程'
@@ -104,7 +104,7 @@ async function run(op:string,job=0,rows?:unknown){
    await api(base,'POST',{exam:q.value.exam,item:q.value.item,config},props.csrf)
    editing.value=false
    await load(true)
-   message.value=props.portable?'已冻结新版本。请先验证参考实现。':'版本已冻结。请导出参考验证任务，在独立判题机验证后导回结果。'
+   message.value=props.portable?'已冻结新版本。请先验证参考实现。':'用例版本已保存。导出考试包后，请在 ExamJudge 中验证。'
    return
   }
   let imported:number[]=[]
@@ -212,9 +212,9 @@ async function automatic(){
 }
 </script>
 <template>
- <h1>{{portable?'档案判题':'批量判题'}}</h1>
+ <h1>{{portable?'档案判题':'编程题测试用例'}}</h1>
  <p v-if="portable">只处理本档案已交卷的编程题。本机联调只运行与内置可信样例一致的程序，其他源码不会运行。建议分需在「阅卷」中确认，重判保留教师分。</p>
- <p v-else>在独立判题机离线执行。仅处理已交卷源码，建议分须在「阅卷」核对后确认。未部署时可继续人工批改。</p>
+ <p v-else>可在此配置用例，随考试包交给 ExamJudge 验证和判题。</p>
  <p role="alert" v-if="error" class="warn">{{error}}</p><p role="status" v-if="message">{{message}}</p>
  <p v-if="progress" role="status">{{progress}}　<button class="alt" @click="stop=true" :disabled="stop">本份完成后停止</button></p>
  <div :inert="busy">
@@ -222,7 +222,7 @@ async function automatic(){
   <nav>
    <select aria-label="判题题目" v-model="index" @change="run('select')"><option v-for="(x,i) in items" :key="i" :value="i">#{{x.exam}} {{x.title}} · {{x.item}} · {{x.language}}</option></select>
    <select v-if="available.length" aria-label="用例版本" v-model="id" @change="run('version')"><option v-for="v in available" :key="v[0]" :value="v[0]">版本 #{{v[0]}} · {{v[3]?'验证通过':'待验证'}}</option></select>
-   <button class="alt" @click="run('refresh')">刷新任务</button>
+   <button class="alt" @click="run('refresh')">{{portable?'刷新任务':'刷新用例'}}</button>
    <button v-if="q&&!editing" @click="edit">新建用例版本</button>
   </nav>
   <p v-if="!q">{{portable?'本档案没有可判题的编程题，请返回阅卷。':'请先用含分项评分的编程题创建考试草稿。'}}</p>
@@ -254,9 +254,9 @@ async function automatic(){
    </div>
    <div class="pair"><label>{{sol?'断言组编号':'输入'}}<textarea v-model="c.input" rows="2"/></label><label>预期输出<textarea :readonly="sol" v-model="c.expected" rows="2"/></label></div>
   </article>
-  <nav><button class="alt" @click="add">添加用例</button><button @click="run('create')">冻结并创建验证任务</button><button v-if="info" class="alt" @click="editing=false">取消</button></nav>
+  <nav><button class="alt" @click="add">添加用例</button><button @click="run('create')">{{portable?'冻结并创建验证任务':'保存用例版本'}}</button><button v-if="info" class="alt" @click="editing=false">取消</button></nav>
  </section>
- <section v-if="info&&version&&!editing">
+ <section v-if="portable&&info&&version&&!editing">
   <div class="line"><h2>任务记录 · {{version[4]?'已暂停':version[3]?'可批量判题':'等待参考验证'}}</h2>
    <button v-if="latest" class="alt" @click="run(version[4]?'resume':'pause')">{{version[4]?'继续派发':'暂停派发'}}</button>
   </div>

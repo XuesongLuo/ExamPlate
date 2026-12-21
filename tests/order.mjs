@@ -1,0 +1,83 @@
+import {strict as assert} from 'node:assert'
+import {chromium} from 'playwright'
+import {temp,clear,start,teacher,student} from './fixture.mjs'
+import {join} from 'node:path'
+
+const root=temp()
+let app,browser
+try{
+ app=await start(root,join(root,'data'),join(root,'backup'))
+ const api=app.admin
+ const coding={language:'Java',mode:'独立编程',template:'class Main {}',rubric:[{name:'功能',points:600,guide:'',public:true},{name:'结构',points:400,guide:'',public:true}]}
+ for(const [i,kind] of ['编程','编程','判断','多选','多选','单选','单选'].entries()){
+  const options=kind.endsWith('选')?['甲','乙','丙','丁']:['','','','']
+  const answer={单选:'A',多选:'B,D',判断:'对',编程:'参考实现'}[kind]
+  await api('questions',{cells:['A'+i,'测试',kind,'题目'+i,...options,answer,i<2?'10':String(i),''],coding:i<2?coding:undefined,enabled:true,update:false})
+ }
+ browser=await chromium.launch({executablePath:process.env.CHROME_EXE})
+ const page=await browser.newPage()
+ page.setDefaultTimeout(5000)
+ page.on('dialog',d=>d.accept())
+ page.on('pageerror',console.error)
+ await page.goto(teacher)
+ const click=name=>page.getByRole('button',{name,exact:true}).click()
+ await click('组卷')
+ await click('随机组卷')
+ await click('加入全部匹配的可用题（7）')
+ const section=t=>page.locator('.selected').filter({has:page.getByRole('button',{name:t+'上移'})})
+ const counts=page.locator('input[type=number]')
+ assert.deepEqual(await page.locator('.selected .line:first-child b').allTextContents(),['1. 单选','2. 多选','3. 判断','4. 编程'])
+ await page.getByLabel('试卷标题').fill('分组测试')
+ for(let i=0;i<4;i++)await counts.nth(i).fill('0')
+ assert.ok(await page.getByRole('button',{name:'只保存试卷'}).isDisabled())
+ for(const type of ['单选','多选','编程'])await section(type).locator('input[type=number]').fill('2')
+ await page.getByLabel('单选每题分值').fill('2.5')
+ await page.getByLabel('多选每题分值').fill('4')
+ await click('查看候选题并调整分值')
+ assert.equal(await page.getByLabel('卷面分值').count(),2)
+ await page.getByLabel('卷面分值').first().fill('15')
+ await page.getByLabel('卷面分值').first().blur()
+ assert.deepEqual(await section('编程').locator('input[type=number]').evaluateAll(inputs=>inputs.map(i=>i.value)),['1','1'])
+ await click('预览候选题')
+ await page.getByText('功能 9 分',{exact:true}).waitFor()
+ await click('返回调整')
+ await page.getByText('总分 38',{exact:true}).waitFor()
+ await click('多选上移')
+ await click('多选下移')
+ await click('保存试卷并创建场次')
+ await page.getByLabel('允许班级').fill('一班')
+ await click('创建草稿')
+ await click('调整题型顺序')
+ await click('多选上移')
+ await click('保存题型顺序')
+ await page.getByText(/已保存本场题型顺序/).waitFor()
+ const lib=await api('library')
+ const e=lib.exams.find(e=>e.title==='分组测试')
+ const saved=await api('papers/'+e.paper_id)
+ assert.deepEqual(saved.rules.map(r=>r.kind),['多选','单选','编程','编程'])
+ const original=await api('papers/'+lib.papers.at(-1).id)
+ assert.deepEqual(original.rules.map(r=>r.kind),['单选','多选','编程','编程'])
+ assert.equal(saved.items.length,6)
+ assert.deepEqual(saved.items.find(q=>q.points===1500).coding.rubric.map(r=>r.points),[900,600])
+ assert.equal(lib.bank.find(x=>x.q.code==='A0').q.points,1000)
+ await click('查看试卷')
+ await page.locator('dialog article strong').first().waitFor()
+ const labels=await page.locator('dialog article strong').allTextContents()
+ assert.match(labels[0],/多选/)
+ assert.match(labels[2],/单选/)
+ await page.getByRole('dialog').getByText('关闭').click()
+ await click('发布试卷')
+ await page.getByRole('button',{name:'开始考试'}).waitFor()
+ await assert.rejects(api('exams/'+e.id+'/order',{revision:e.revision,kinds:['编程','单选','多选']}))
+ await api('exams/'+e.id+'/start',{})
+ const r=await fetch(student+'/api/join',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({exam_id:e.id,class_name:'一班',student_no:'001',name:'同学'})})
+ const data=await (await fetch(student+'/api/attempt',{headers:{cookie:r.headers.get('set-cookie').split(';')[0]}})).json()
+ assert.deepEqual(data.items.map(i=>i.kind),['多选','多选','单选','单选','编程','编程'])
+ assert.deepEqual(data.items.map(i=>i.points).slice(0,4),[400,400,250,250])
+ assert.equal(data.items.reduce((n,i)=>n+i.points,0),3800)
+ console.log('零抽取、统一分值、编程分项缩放、草稿排序与发布冻结通过')
+}finally{
+ await browser?.close()
+ await app?.stop()
+ clear(root)
+}

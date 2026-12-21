@@ -10,14 +10,82 @@ const props=defineProps<{page:string,csrf:string}>()
 const emit=defineEmits<{go:[page:string]}>()
 type Question={coding?:Code,code:string,course:string,kind:string,prompt:string,options:string[],answer:string,points:number,analysis:string}
 type Entry={q:Question,enabled:boolean,revision:number}
-type Summary={id:number,title:string,total_cents:number,count:number,uses:number}
+type Rule={kind:string,points:number,count:number}
+type Summary={randomized:boolean,id:number,title:string,total_cents:number,count:number,uses:number}
 type Exam={revision:number,configured:boolean,cancelled_at:number|null,id:number,title:string,classes:string,status:string,minutes:number,ends_at:number|null,roster_id:number|null,paper_id:number}
 type Preview={columns:string[],rows:{line:number,cells:string[]}[],errors:string[]}
 const library=ref<{bank:Entry[],papers:Summary[],lists:{id:number,name:string}[],exams:Exam[]}>({bank:[],papers:[],lists:[],exams:[]})
 const types=['单选','多选','判断','填空','简答','编程']
 const filter=ref(''),kind=ref(''),busy=ref(false),message=ref(''),failure=ref('')
 const selected=ref<(Question&{score:string})[]>([]),title=ref(''),show=ref(false)
-const total=computed(()=>selected.value.reduce((sum,q)=>sum+amount(q.score),0))
+const randomized=ref(false),expanded=ref(false)
+const quotas=ref<Record<string,number>>({})
+const order=ref([...types])
+const perType=ref<Record<string,string>>({})
+const keyFor=(kind:string,points:number)=>kind==='编程'?kind+'-'+points:kind
+type Picked=typeof selected.value[number]
+function scoreOf(q:Picked){
+ return randomized.value&&q.kind!=='编程'?(perType.value[q.kind]??q.score):q.score
+}
+function useRandom(){
+ randomized.value=true
+ show.value=false
+ for(const q of selected.value)perType.value[q.kind]??=q.score
+}
+const sections=computed(()=>order.value.filter(t=>selected.value.some(q=>q.kind===t)))
+const ordered=computed(()=>randomized.value?sections.value.flatMap(t=>selected.value.filter(q=>q.kind===t)):selected.value)
+function shiftKind(list:string[],kind:string,d:number){
+ const i=list.indexOf(kind)
+ const j=i+d
+ if(i>=0&&j>=0&&j<list.length)list.splice(j,0,...list.splice(i,1))
+}
+function moveKind(kind:string,d:number){
+ const next=[...sections.value]
+ shiftKind(next,kind,d)
+ let index=0
+ order.value=order.value.map(t=>next.includes(t)?next[index++]:t)
+}
+const groups=computed(()=>{
+ const map=new Map<string,{key:string,kind:string,points:number,available:number}>()
+ for(const q of ordered.value){
+  const points=amount(scoreOf(q)),key=keyFor(q.kind,points)
+  const group=map.get(key)??{key,kind:q.kind,points,available:0}
+  group.available++
+  map.set(key,group)
+ }
+ return [...map.values()]
+})
+const rules=computed(()=>groups.value.map(({key,kind,points})=>({kind,points,count:quotas.value[key]??1})))
+const size=computed(()=>randomized.value?rules.value.reduce((sum,r)=>sum+Number(r.count),0):selected.value.length)
+const valid=computed(()=>size.value>0&&size.value<=200&&(!randomized.value||rules.value.every((r,i)=>Number.isInteger(r.count)&&r.count>=0&&r.count<=groups.value[i].available&&(!r.count||r.points>0))))
+const total=computed(()=>randomized.value?rules.value.reduce((sum,r)=>r.count?sum+r.points*r.count:sum,0):selected.value.reduce((sum,q)=>sum+amount(q.score),0))
+function removeCandidate(q:Picked){
+ selected.value.splice(selected.value.indexOf(q),1)
+ if(!selected.value.some(x=>x.kind===q.kind))delete perType.value[q.kind]
+ for(const key of Object.keys(quotas.value))if(!groups.value.some(g=>g.key===key))delete quotas.value[key]
+}
+function resetRules(){
+ quotas.value={}
+ perType.value={}
+ order.value=[...types]
+}
+const draftOrder=ref<{exam:Exam,kinds:string[]}>()
+function editOrder(exam:Exam){
+ run(async()=>{
+  const data=await api('/admin/api/papers/'+exam.paper_id)
+  draftOrder.value={exam,kinds:[...new Set<string>(data.rules.map((r:Rule)=>r.kind))]}
+ })
+}
+function saveOrder(){
+ const current=draftOrder.value
+ if(!current)return
+ run(async()=>{
+  await post('exams/'+current.exam.id+'/order',{revision:current.exam.revision,kinds:current.kinds})
+  draftOrder.value=undefined
+  await load()
+  message.value='已保存本场题型顺序，原试卷及其他场次不变。'
+ })
+}
 const course=ref(''),availability=ref(''),pageNo=ref(1)
 const courses=computed(()=>[...new Set(library.value.bank.map(x=>x.q.course))].sort((a,b)=>a.localeCompare(b,'zh-CN')))
 const contains=(text:string,term:string)=>text.toLowerCase().includes(term.trim().toLowerCase())
@@ -25,6 +93,11 @@ const visible=computed(()=>library.value.bank.filter(({q,enabled})=>
  (!kind.value||q.kind===kind.value)&&(!course.value||course.value===q.course)&&
  (!availability.value||enabled===(availability.value==='enabled'))&&
  [q.course,q.code,q.prompt].some(x=>contains(x,filter.value))))
+const eligible=computed(()=>{
+ const used=new Set(selected.value.map(q=>q.code))
+ return visible.value.filter(e=>e.enabled&&!used.has(e.q.code))
+})
+function includeMatches(){for(const e of eligible.value)add(e.q)}
 const pageCount=computed(()=>Math.max(1,Math.ceil(visible.value.length/25)))
 const paged=computed(()=>visible.value.slice((pageNo.value-1)*25,pageNo.value*25))
 watch([course,availability,filter,kind],()=>pageNo.value=1)
@@ -36,13 +109,13 @@ const papers=computed(()=>library.value.papers.filter(p=>contains('#'+p.id+' '+p
 const exams=computed(()=>library.value.exams.filter(e=>
  (stage.value?e.status===stage.value:e.status!=='cancelled')&&contains('#'+e.id+' '+e.title+' '+e.classes+' '+paperName(e.paper_id),examSearch.value)))
 const sourceId=ref<number>()
-const detail=ref<{title:string,items:Question[],paper?:Summary}>()
+const detail=ref<{title:string,items:Question[],rules?:Rule[],paper?:Summary}>()
 const editingPlan=ref<Exam>()
 function paperName(id:number){return library.value.papers.find(p=>p.id===id)?.title??''}
 function inspect(p:Summary){
  run(async()=>{
   const data=await api('/admin/api/papers/'+p.id)
-  detail.value={title:'#'+p.id+' '+p.title,items:data.items,paper:p}
+  detail.value={title:'#'+p.id+' '+p.title,items:data.items,rules:data.rules,paper:p}
  })
 }
 function inspectById(id:number){
@@ -52,7 +125,18 @@ function inspectById(id:number){
 function copyPaper(p:Summary,items?:Question[]){
  if((selected.value.length||title.value)&&!confirm('将替换组卷页尚未保存的内容，继续复制吗？'))return
  run(async()=>{
-  const frozen:Question[]=items??(await api('/admin/api/papers/'+p.id)).items
+  const data=items?detail.value!:await api('/admin/api/papers/'+p.id)
+  const frozen:Question[]=data.items
+  expanded.value=false
+  randomized.value=!!data.rules
+  resetRules()
+  const stored:Rule[]=data.rules??[]
+  order.value=[...new Set([...stored.map(r=>r.kind),...types])]
+  for(const r of stored){
+   const key=keyFor(r.kind,r.points)
+   quotas.value[key]=(quotas.value[key]??0)+r.count
+   perType.value[r.kind]??=String(r.points/100)
+  }
   selected.value=frozen.map(q=>({...q,score:String(q.points/100)}))
   sourceId.value=p.id
   title.value=p.title.slice(0,59)+'（副本）'
@@ -64,7 +148,7 @@ function copyPaper(p:Summary,items?:Question[]){
 }
 function resetPaper(){
  if(!confirm('清空当前组卷内容？已保存试卷不受影响。'))return
- selected.value=[];title.value='';sourceId.value=undefined;show.value=false
+ selected.value=[];resetRules();randomized.value=false;expanded.value=false;title.value='';sourceId.value=undefined;show.value=false
 }
 const editingEnabled=ref(true)
 const edit=ref(false),updating=ref(false)
@@ -170,10 +254,36 @@ function upload(confirm:boolean){
   message.value='已导入 '+data.count+' 条记录。'+(mode.value==='roster'?'创建考试时可选择这份名单。':'请前往组卷选题。')
  })
 }
-function previewCode(c:Code){
- return {...c,files:c.files.map((f,i)=>({...f,file_id:'f'+(i+1)})),dimensions:c.rubric.filter(r=>r.public)}
+function previewCode(c:Code,points:number){
+ // Same cumulative rounding in cents as scale_rubric on the server.
+ const sum=c.rubric.reduce((n,r)=>n+r.points,0)
+ let weight=0,allocated=0
+ const rubric=!sum||!Number.isInteger(points)||points<c.rubric.length?c.rubric:c.rubric.map((r,i)=>{
+  weight+=r.points
+  const share=Number((BigInt(weight)*BigInt(points)+BigInt(Math.floor(sum/2)))/BigInt(sum))
+  const target=Math.max(allocated+1,Math.min(share,points-c.rubric.length+i+1))
+  const scaled={...r,points:target-allocated}
+  allocated=target
+  return scaled
+ })
+ return {...c,rubric,files:c.files.map((f,i)=>({...f,file_id:'f'+(i+1)})),dimensions:rubric.filter(r=>r.public)}
+}
+function changeScore(q:Picked,value:string){
+ const key=keyFor(q.kind,amount(q.score))
+ const next=keyFor(q.kind,amount(value))
+ const old=groups.value.find(g=>g.key===key)
+ const dest=groups.value.find(g=>g.key===next)
+ q.score=value
+ if(!randomized.value||!old||key===next)return
+ // A change of point band must not silently add a question to the exam.
+ const count=quotas.value[key]??1
+ const moved=count===old.available?1:0
+ if(old.available===1)delete quotas.value[key]
+ else quotas.value[key]=count-moved
+ quotas.value[next]=(dest?(quotas.value[next]??1):0)+moved
 }
 function add(q:Question){
+ if(randomized.value)perType.value[q.kind]??=String(q.points/100)
  selected.value.push({...q,score:String(q.points/100)})
 }
 function move(i:number,d:number){
@@ -183,9 +293,14 @@ function move(i:number,d:number){
 function savePaper(createExam=true){
  if(createExam&&!replacePlan())return
  run(async()=>{
-  if(!total.value||!title.value.trim())throw Error('请检查标题、选题和分值')
-  const items=selected.value.map(({score,...q})=>({...q,points:amount(score)}))
-  const data=await post('papers',{source_id:sourceId.value,title:title.value.trim(),items})
+  if(!valid.value||!total.value||!title.value.trim())throw Error('请检查标题、选题和分值')
+  const active=rules.value.filter(r=>r.count>0)
+  const included=new Set(active.map(r=>keyFor(r.kind,r.points)))
+  const items=ordered.value.filter(q=>!randomized.value||included.has(keyFor(q.kind,amount(scoreOf(q))))).map(item=>{
+   const {score,...q}=item
+   return {...q,points:amount(scoreOf(item))}
+  })
+  const data=await post('papers',{rules:randomized.value?active:undefined,source_id:sourceId.value,title:title.value.trim(),items})
   if(createExam){
    resetPlan()
    plan.value.paper_id=data.id
@@ -194,7 +309,7 @@ function savePaper(createExam=true){
   sourceId.value=undefined
   paperSearch.value=''
   title.value=''
-  selected.value=[]
+  selected.value=[];resetRules();randomized.value=false;expanded.value=false
   show.value=false
   await load()
   emit('go',createExam?'考试':'试卷')
@@ -219,6 +334,7 @@ function advance(e:Exam){
  run(async()=>{await post('exams/'+e.id+(start?'/start':'/publish'),{revision:e.revision});await load()})
 }
 watch(()=>props.page,()=>{
+ draftOrder.value=undefined
  message.value=failure.value=''
  show.value=false
  if(['考试','试卷'].includes(props.page))void run(load)
@@ -226,7 +342,7 @@ watch(()=>props.page,()=>{
 onMounted(()=>run(load))
 </script>
 <template>
- <PaperDetails v-if="detail" :title="detail.title" :items="detail.items" @close="detail=undefined">
+ <PaperDetails v-if="detail" :title="detail.title" :items="detail.items" :rules="detail.rules" @close="detail=undefined">
   <template v-if="detail.paper">
    <button class="alt" @click="copyPaper(detail.paper,detail.items)">复制组卷</button>
    <button @click="usePaper(detail.paper)">用此卷创建场次</button>
@@ -283,7 +399,7 @@ onMounted(()=>run(load))
   <table v-else>
    <thead><tr><th>试卷编号与标题</th><th>题量</th><th>总分</th><th>使用场次</th><th>操作</th></tr></thead>
    <tbody><tr v-for="p in papers" :key="p.id">
-    <td>#{{p.id}}　{{p.title}}</td><td>{{p.count}} 题</td><td>{{p.total_cents/100}} 分</td><td>{{p.uses}}</td>
+    <td>#{{p.id}}　{{p.title}} {{p.randomized?'· 随机卷':''}}</td><td>{{p.count}} 题</td><td>{{p.total_cents/100}} 分</td><td>{{p.uses}}</td>
     <td class="actions"><button class="alt" :disabled="busy" @click="inspect(p)">查看试卷</button>
      <button class="alt" :disabled="busy" @click="copyPaper(p)">复制组卷</button>
      <button :disabled="busy" @click="usePaper(p)">创建场次</button></td>
@@ -292,27 +408,58 @@ onMounted(()=>run(load))
  </section>
  <section v-if="page==='组卷'">
   <p v-if="sourceId">复制自试卷 #{{sourceId}}，保留原卷题目快照（包括现已停用的题目）。如需使用新版，请移除旧题后重新选入。保存将生成新试卷。</p>
-  <div class="line"><h2>已选 {{selected.length}} 题</h2><b>总分 {{total>=0?total/100:'请检查分值'}}</b></div>
+  <div class="line">
+   <button :class="{alt:!randomized}" :aria-pressed="randomized" @click="useRandom">随机组卷</button>
+   <button :class="{alt:randomized}" :aria-pressed="!randomized" @click="randomized=false;show=false">手动组卷</button>
+  </div>
+  <template v-if="randomized">
+   <p>在下方筛选题库，批量加入候选题或逐题添加。每名学生首次进入时按组随机抽题，单选、多选的选项自动打乱。续考保持原卷。</p>
+   <p>选择题选项会打乱，请避开“以上都对”等依赖选项顺序的题目。</p>
+   <p>按下列顺序出题，同一题型内随机排列。抽取 0 题的组不保存。每种非编程题统一分值，初始采用该题型首题分值。</p>
+   <p v-if="sections.includes('编程')">展开候选题可逐题改分。不同分值分别抽取，评分项按比例调整。改分后请核对每组抽题数。</p>
+   <div v-for="(t,i) in sections" :key="t" class="selected">
+    <div class="line">
+     <b>{{i+1}}. {{t}}</b>
+     <button class="alt" :aria-label="t+'上移'" :disabled="!i" @click="moveKind(t,-1)">上移</button>
+     <button class="alt" :aria-label="t+'下移'" :disabled="i===sections.length-1" @click="moveKind(t,1)">下移</button>
+     <label v-if="t!=='编程'">每题分值 <input class="score" :aria-label="t+'每题分值'" v-model.trim="perType[t]" inputmode="decimal"></label>
+    </div>
+    <div v-for="g in groups.filter(g=>g.kind===t)" :key="g.key" class="line">
+     <b v-if="t==='编程'">{{g.points>0?g.points/100+' 分':'请检查分值'}}</b>
+     <label>从 {{g.available}} 题中抽取
+      <input class="score" type="number" min="0" :max="g.available" :value="quotas[g.key]??1" @input="quotas[g.key]=($event.target as HTMLInputElement).valueAsNumber">
+     </label>
+     <span>{{(quotas[g.key]??1)===0?'不抽取':g.points>0&&Number.isInteger(quotas[g.key]??1)?'小计 '+g.points*(quotas[g.key]??1)/100+' 分':'请检查输入'}}</span>
+    </div>
+   </div>
+   <p v-if="selected.length&&!valid" class="warn">抽题数可为 0，不能超过候选数。每卷合计 1 至 200 题，请检查抽题数与分值。</p>
+  </template>
+  <div class="line"><h2>{{randomized?'候选 '+selected.length+' 题 · 每人抽 '+(valid?size:'—')+' 题':'已选 '+selected.length+' 题'}}</h2><b>总分 {{total>=0&&(!randomized||valid)?total/100:'请检查分值'}}</b></div>
   <label>试卷标题<input v-model="title" maxlength="64"></label>
-  <div v-for="(q,i) in selected" :key="q.code" class="selected">
+  <button v-if="randomized&&selected.length&&!show" class="alt" @click="expanded=!expanded">{{expanded?'收起候选题':'查看候选题并调整分值'}}</button>
+  <template v-if="!randomized||expanded||show">
+  <div v-for="(q,i) in ordered" :key="q.code" class="selected">
    <div>{{i+1}}. {{q.kind}}　{{q.prompt}}</div>
    <div v-if="!show" class="line">
-    <input class="score" aria-label="卷面分值" v-model.trim="q.score" inputmode="decimal">
-    <button class="alt" :disabled="i===0" @click="move(i,-1)">上移</button>
-    <button class="alt" :disabled="i===selected.length-1" @click="move(i,1)">下移</button>
-    <button class="alt" @click="selected.splice(i,1)">移除</button>
+    <b v-if="randomized&&q.kind!=='编程'">{{scoreOf(q)}} 分</b>
+    <input v-else-if="!randomized" class="score" aria-label="卷面分值" v-model.trim="q.score" inputmode="decimal">
+    <input v-else class="score" aria-label="卷面分值" :value="q.score" inputmode="decimal" @change="changeScore(q,($event.target as HTMLInputElement).value.trim())">
+    <button v-if="!randomized" class="alt" :disabled="i===0" @click="move(i,-1)">上移</button>
+    <button v-if="!randomized" class="alt" :disabled="i===selected.length-1" @click="move(i,1)">下移</button>
+    <button class="alt" @click="removeCandidate(q)">移除</button>
    </div>
-   <div v-else><b>{{q.score}} 分</b>
+   <div v-else><b>{{scoreOf(q)}} 分</b>
     <p v-if="q.kind==='判断'">对　/　错</p>
     <template v-else-if="['单选','多选'].includes(q.kind)"><p v-for="(v,j) in q.options" :key="j">{{'ABCD'[j]}}. {{v}}</p></template>
-    <CodeAnswer v-else-if="q.coding" :config="previewCode(q.coding)" :value="initial(previewCode(q.coding))" :base="initial(previewCode(q.coding))" locked preview/>
+    <CodeAnswer v-else-if="q.coding" :config="previewCode(q.coding,amount(q.score))" :value="initial(previewCode(q.coding,amount(q.score)))" :base="initial(previewCode(q.coding,amount(q.score)))" locked preview/>
     <textarea v-else readonly placeholder="在此作答"></textarea>
    </div>
   </div>
-  <nav><button class="alt" :disabled="!selected.length" @click="show=!show">{{show?'返回调整':'学生视角预览'}}</button>
+  </template>
+  <nav><button class="alt" :disabled="!selected.length" @click="show=!show">{{show?'返回调整':randomized?'预览候选题':'学生视角预览'}}</button>
    <button class="alt" v-if="title||selected.length" :disabled="busy" @click="resetPaper">清空组卷</button>
-   <button class="alt" :disabled="busy||!title.trim()||!total" @click="savePaper(false)">只保存试卷</button>
-   <button :disabled="busy||!title.trim()||!total" @click="savePaper()">保存试卷并创建场次</button></nav>
+   <button class="alt" :disabled="busy||!title.trim()||!total||!valid" @click="savePaper(false)">只保存试卷</button>
+   <button :disabled="busy||!title.trim()||!total||!valid" @click="savePaper()">保存试卷并创建场次</button></nav>
  </section>
  <section v-if="page==='题库'||(page==='组卷'&&!show)">
   <div class="fields"><label>搜索课程、题号或题干<input v-model="filter"></label>
@@ -320,6 +467,7 @@ onMounted(()=>run(load))
    <label>启用状态<select v-model="availability"><option value="">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option></select></label>
    <label>筛选题型<select v-model="kind"><option value="">全部题型</option><option v-for="t in types" :key="t">{{t}}</option></select></label></div>
   <div class="line actions">
+   <button v-if="page==='组卷'&&randomized" :disabled="!eligible.length" @click="includeMatches">加入全部匹配的可用题（{{eligible.length}}）</button>
    <b>匹配 {{visible.length}} / {{library.bank.length}} 题</b>
    <button class="alt" @click="clearFilters">重置筛选</button>
    <template v-if="pageCount>1"><button class="alt" :disabled="pageNo===1" @click="pageNo--">上一页</button>
@@ -345,7 +493,7 @@ onMounted(()=>run(load))
    <p v-if="editingPlan?.configured">本场已有判题用例。如需更换试卷，请另建场次。</p>
    <p v-if="!library.papers.length">请先在组卷页保存试卷。</p>
    <div class="fields">
-    <label>试卷<select v-model="plan.paper_id" :disabled="editingPlan?.configured"><option :value="0">请选择</option><option v-for="p in library.papers" :key="p.id" :value="p.id">#{{p.id}} {{p.title}} · {{p.total_cents/100}} 分</option></select></label>
+    <label>试卷<select v-model="plan.paper_id" :disabled="editingPlan?.configured"><option :value="0">请选择</option><option v-for="p in library.papers" :key="p.id" :value="p.id">#{{p.id}} {{p.title}} {{p.randomized?'· 随机卷':''}} · {{p.total_cents/100}} 分</option></select></label>
     <label>考试名称<input v-model="plan.title" maxlength="64"></label>
     <label>时长（分钟）<input v-model.number="plan.minutes" type="number" min="1" max="720"></label>
     <label>允许班级<input v-model="plan.classes" placeholder="多个班级用逗号分隔"></label>
@@ -368,7 +516,18 @@ onMounted(()=>run(load))
    <p>试卷 #{{e.paper_id}} {{paperName(e.paper_id)}}　{{e.minutes}} 分钟　{{JSON.parse(e.classes).join('、')}}　{{e.roster_id?'名单 #'+e.roster_id:'自由登记'}}</p>
    <p v-if="e.ends_at">截止时间　{{new Date(e.ends_at*1000).toLocaleString('zh-CN')}}</p>
    <p v-if="e.cancelled_at">作废时间　{{new Date(e.cancelled_at*1000).toLocaleString('zh-CN')}}</p>
-   <div class="actions">
+   <div v-if="draftOrder&&draftOrder.exam.id===e.id" class="selected">
+    <b>调整本场题型顺序</b><p>保存后为本场生成新版试卷，其他场次仍使用原卷。</p>
+    <div v-for="(t,i) in draftOrder.kinds" :key="t" class="line">
+     <span>{{i+1}}. {{t}}</span>
+     <button class="alt" :aria-label="t+'上移'" :disabled="!i||busy" @click="shiftKind(draftOrder.kinds,t,-1)">上移</button>
+     <button class="alt" :aria-label="t+'下移'" :disabled="i===draftOrder.kinds.length-1||busy" @click="shiftKind(draftOrder.kinds,t,1)">下移</button>
+    </div>
+    <button :disabled="busy" @click="saveOrder">保存题型顺序</button>
+    <button class="alt" :disabled="busy" @click="draftOrder=undefined">取消</button>
+   </div>
+   <div v-else class="actions">
+    <button v-if="e.status==='draft'&&library.papers.some(p=>p.id===e.paper_id&&p.randomized)" class="alt" :disabled="busy||!!editingPlan||!!draftOrder" @click="editOrder(e)">调整题型顺序</button>
     <button v-if="['draft','scheduled'].includes(e.status)" :disabled="busy||editingPlan?.id===e.id" @click="advance(e)">{{e.status==='draft'?'发布试卷':'开始考试'}}</button>
     <button v-if="e.status==='draft'" class="alt" :disabled="busy||!!editingPlan" @click="fillPlan(e)">修改草稿</button>
     <button class="alt" :disabled="busy" @click="inspectById(e.paper_id)">查看试卷</button>

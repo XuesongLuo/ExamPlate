@@ -41,7 +41,7 @@ try{
  const snapshot=async id=>(await api('papers/'+id)).items
  assert.deepEqual(await snapshot(paper),[original])
  assert.deepEqual(await attempt(),receipt)
- assert.equal((await api('exams/'+old+'/review')).papers[0].items[0].value,'升级前答案')
+ assert.equal((await api('exams/'+old+'/collection')).papers[0].student_no,'0001')
  assert.equal((await fetch(student+'/admin/api/papers/'+paper)).status,404)
  const route='exams/'+draft+'/'
  assert.equal((await fetch(teacher+'/admin/api/'+route+'cancel',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,403)

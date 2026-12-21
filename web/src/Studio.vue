@@ -120,7 +120,7 @@ onMounted(()=>{document.title='ExamJudge · 阅卷中心';void refresh()})
   </div>
   <section class="empty" v-if="!visible.length&&!busy">
    <h2>{{rows.length?'没有匹配的考试':'导入第一场考试'}}</h2>
-   <p>{{rows.length?'请修改关键词或进度筛选。':'在机房教师端完成收卷后，选择「阅卷 → 导出 ExamJudge 考试包」。'}}</p>
+   <p>{{rows.length?'请修改关键词或进度筛选。':'在机房教师端完成收卷后，选择「收卷与导出 → 导出 ExamJudge 考试包」。'}}</p>
    <span v-if="!rows.length">只打开可信教师机导出的文件。普通答卷 ZIP 不能用于改分。</span>
   </section>
   <section class="record" v-for="r in visible" :key="r.key">

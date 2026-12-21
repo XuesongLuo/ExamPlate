@@ -20,7 +20,7 @@ async function restoreSnapshot(binary,info){
       continue
     }
     assert.equal(res.status,200,result.message)
-    assert.ok(result.counts.grades>0&&result.counts.receipts>0)
+    assert.ok(result.counts.grades===0&&result.counts.receipts>0)
     const source=join(original,'backups',result.file.slice(0,-3))
     const target=join(original,'还原演练')
     execFileSync(binary,['--restore',source,target],{windowsHide:true,timeout:15000})
@@ -51,6 +51,10 @@ async function run(round) {
     assert.equal((await fetch(admin+'/admin/api/status',{headers:{Origin:student}})).status,403)
     const db = new DatabaseSync(join(dir,'exam.db'))
     try {
+      if(process.argv.includes('--draw')){
+        const { draw }=await import('./draw.mjs')
+        await draw({admin,student,db,round,info})
+      }
       if(process.argv.includes('--recovery')) {
         const { check } = await import('./recovery.mjs')
         await check({admin,student,db,round})
@@ -74,6 +78,12 @@ async function run(round) {
   } finally {
     if (child.exitCode === null) child.kill()
     await exited
+  }
+  if(round)for(const name of ['draw','marking']){
+    if(process.argv.includes('--'+name)){
+      const suite=await import('./'+name+'.mjs')
+      await suite.judge(binary,admin)
+    }
   }
 }
 
