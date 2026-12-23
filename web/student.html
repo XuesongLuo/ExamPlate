@@ -2,11 +2,95 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>机房考试 · 学生端</title>
+  <style>
+    #compat{font:16px/1.7 "Microsoft YaHei",sans-serif;color:#193849;max-width:630px;margin:6vh auto;padding:26px 30px;background:#fff;border:1px solid #d8e4ea;border-radius:14px}
+    #compat h1{font-size:26px;line-height:1.35;margin:10px 0}
+    #compat .eyebrow{color:#126657;font-weight:bold}
+    #compat a{color:#126657}
+    #compat #get-browser{display:inline-block;background:#126657;color:white;border-radius:8px;padding:10px 20px;text-decoration:none;font-weight:bold}
+    #compat ol{padding-left:24px}
+    #compat input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #acbdc8;border-radius:6px;color:#183d52;font:17px monospace}
+    #compat .note{font-size:14px;color:#486373}
+    #compat #missing{color:#933c19;font-weight:bold}
+  </style>
 </head>
 <body>
-  <div id="app" data-role="student"></div>
+  <div id="app" data-role="student">
+    <div id="compat">
+      <div class="eyebrow">机房考试　/　浏览器检查</div>
+      <h1 id="check-title">请使用免安装浏览器打开考试</h1>
+      <p id="check-info">如果考试页面无法加载，请按下方步骤更换浏览器。下载只需连接机房局域网。</p>
+      <a id="get-browser" href="/browser/ExamBrowser.zip" download="ExamBrowser.zip">下载免安装浏览器 · 190 MB</a>
+      <p id="missing" style="display:none" role="alert">下载暂不可用。请监考老师检查教师机上的 ExamBrowser.zip。</p>
+      <ol>
+        <li>下载后右键点击 <b>ExamBrowser.zip</b>，选择“全部解压”。</li>
+        <li>打开解压后的文件夹，双击 <b>chrome.exe</b>，无需安装。</li>
+        <li>将考试网址复制到新浏览器的地址栏，按回车再登记。</li>
+      </ol>
+      <label id="address-label" style="display:none">考试网址
+        <input id="exam-address" readonly onclick="this.select()">
+      </label>
+      <noscript>请复制地址栏内的考试网址，保留端口 8081。</noscript>
+      <p class="note">适用于 Windows 10 / 11。请在登记前更换浏览器。已进入考试的同学请先联系监考老师，未同步的答卷不会自动转移。</p>
+      <a id="continue" href="/" style="display:none">返回考试登记</a>
+    </div>
+  </div>
+  <!-- Keep this gate usable before the module bundle, including in legacy browsers. -->
+  <script>
+  (function () {
+    function el(id){return document.getElementById(id)}
+    var manual=location.pathname==='/browser', core=false, extras=false
+    var version=/(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent)
+    var old=version && Number(version[1])<124
+    try {
+      core=!!(window.fetch && window.Promise && window.indexedDB && window.structuredClone &&
+        window.crypto && window.crypto.getRandomValues && window.AbortSignal && AbortSignal.timeout &&
+        window.TextEncoder && window.Worker && 'noModule' in document.createElement('script'))
+      extras=!!(window.DecompressionStream && window.WebAssembly && WebAssembly.compileStreaming &&
+        WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,3,1,95,0])))
+    }catch(ignore){}
+    var app=el('app')
+    el('exam-address').value=location.protocol+'//'+location.host+'/'
+    el('address-label').style.display='block'
+    function checkDownload(){
+      var req=new XMLHttpRequest()
+      req.open('HEAD','/browser/ExamBrowser.zip',true)
+      req.onreadystatechange=function(){
+        if(req.readyState===4 && req.status>=400){
+          el('get-browser').style.display='none'
+          el('missing').style.display='block'
+        }
+      }
+      req.send()
+    }
+    if(!manual && core && ((!old && extras) || location.search==='?basic')){
+      app.setAttribute('data-boot','yes')
+      el('compat').style.display='none'
+      setTimeout(function(){
+        if(el('compat')){el('compat').style.display='block';checkDownload()}
+      },10000)
+      return
+    }
+    if(manual && core && !old && extras){
+      el('check-title').innerText='当前浏览器通过兼容性检查'
+      el('check-info').innerText='可以直接返回考试登记。也可以从教师机下载备用浏览器。'
+      el('continue').style.display='inline-block'
+    }else{
+      el('check-title').innerText=old?'当前浏览器版本较旧':'当前浏览器缺少考试所需功能'
+      el('check-info').innerText=(version?'检测到 Chromium 内核 '+version[1]+'。':'')+
+        (core?'部分答题或编程自测功能可能不可用。':'无法保证正常登记和保存答卷。')+'请从教师机下载免安装浏览器，无需外网。'
+      if(core){
+        el('continue').href='/?basic'
+        el('continue').innerText='继续使用当前浏览器（部分功能可能不可用）'
+        el('continue').style.display='inline-block'
+      }
+    }
+    checkDownload()
+  })()
+  </script>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

@@ -23,6 +23,15 @@ function navigate(p:string){
  else page.value=p
 }
 const info=ref<Status>(),rows=ref<Row[]>([]),clock=ref(0),error=ref('')
+const testing=ref(false),switching=ref(false),testError=ref('')
+async function toggleTests(){
+ switching.value=true
+ testError.value=''
+ try{
+  testing.value=(await api('/admin/api/self-test','POST',!testing.value,info.value?.csrf,undefined,90000)).enabled
+ }catch(e){testError.value=(e as Error).message}
+ finally{switching.value=false}
+}
 const scope=computed(()=>rows.value.filter(r=>(!exam.value||exam.value===r.exam_id)&&(!group.value||group.value===r.class_name)))
 const selected=computed(()=>sessions.value.find(e=>e.id===exam.value))
 const running=computed(()=>sessions.value.filter(e=>e.status==='running'))
@@ -79,6 +88,7 @@ async function refresh(){
    notice.value=''
   }
   rows.value=data.rows
+  if(!switching.value){testing.value=!!data.self_test}
   sessions.value=data.exams
   clock.value=data.server_time
   measured=performance.now()
@@ -123,6 +133,16 @@ onMounted(()=>{
     <button class="alt" @click="refresh">刷新</button>
    </div>
    <p class="warn" role="alert" v-if="error">{{error}}</p>
+   <div v-if="info&&!info.portable" class="line">
+    <span v-if="info.browser_ready">学生免安装浏览器已校验 · 190 MB</span>
+    <span v-else class="warn">免安装浏览器不可用，请检查程序同目录的 ExamBrowser.zip 并重启平台。</span>
+    <a :href="info.student_url+'browser'" target="_blank" rel="noopener">打开学生浏览器检查页</a>
+   </div>
+   <div class="line">
+    <button class="alt" :disabled="switching" @click="toggleTests">{{switching?'切换中…':testing?'关闭学生本地自测':'开启学生本地自测'}}</button>
+    <span>Python、Java、C、C++ · 全部场次 · 学生浏览器本地运行公开用例，不计分。重启后关闭。</span>
+    <span class="warn" v-if="testError" role="alert">{{testError}}</span>
+   </div>
    <div class="line filters">
     <select aria-label="监考场次" v-model="exam" @change="group='';filter='全部'"><option :value="0">全部场次</option><option v-for="s in sessions" :key="s.id" :value="s.id">#{{s.id}} {{s.title}} · {{s.status==='running'?'进行中':'已结束'}}</option></select>
     <select aria-label="监考班级" v-model="group" @change="filter='全部'"><option value="">全部班级</option><option v-for="g in new Set(rows.filter(r=>!exam||r.exam_id===exam).map(r=>r.class_name))" :key="g">{{g}}</option></select>

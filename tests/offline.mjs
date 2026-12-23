@@ -23,7 +23,8 @@ const post=async path=>(await fetch(teacher+'/studio/'+path,{method:'POST',heade
 try{
  execFileSync('pwsh.exe',['-NoProfile','-Command',
   '$ErrorActionPreference="Stop"; [IO.Compression.ZipFile]::ExtractToDirectory($env:TEST_ZIP,$env:TEST_ROOT)'],
-  {env:{...process.env,TEST_ZIP:resolve('release',name+'.zip'),TEST_ROOT:root},windowsHide:true})
+  {env:{...process.env,TEST_ZIP:resolve(process.env.EXAMJUDGE_OFFLINE_ZIP||join('release',name+'.zip')),TEST_ROOT:root},windowsHide:true})
+ assert.ok(readFileSync(exe).equals(readFileSync(join(dir,'ExamPlate.exe'))))
  assert.ok(!existsSync(join(dir,'ExamJudgeData')))
  const sums=readFileSync(join(dir,'SHA256SUMS.txt'),'utf8').trim().split(/\r?\n/)
  for(const line of sums){
@@ -32,6 +33,7 @@ try{
   assert.equal(createHash('sha256').update(readFileSync(join(dir,file))).digest('hex').toUpperCase(),line.slice(0,64),file)
  }
  console.log('解压校验通过',sums.length)
+ execFileSync(process.execPath,['tests/browser-compat.mjs','--offline'],{stdio:'inherit',env:{...process.env,EXAMPLATE_BINARY:exe}})
  await start()
  const scan=await post('tools')
  assert.ok(scan.portable)
@@ -49,6 +51,7 @@ try{
  for(const test of ['local-resume','local','contracts']){
   execFileSync(process.execPath,['tests/'+test+'.mjs','--offline'],{stdio:'inherit',env:{...process.env,EXAMPLATE_BINARY:exe}})
  }
+ execFileSync(process.execPath,['tests/mixed-judge.mjs','--offline','--self-test'],{stdio:'inherit',env:{...process.env,EXAMPLATE_BINARY:exe}})
  await start({EXAMJUDGE_TOOLS:join(root,'should-be-ignored')})
  assert.ok((await post('selftest/python')).passed)
  for(const [kind,file] of [['chain','edr.node'],['solc','solc.exe']]){

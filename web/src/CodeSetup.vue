@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import type {Code} from './coding'
 const c=defineModel<Code>({required:true})
+function addContractTest(){
+ c.value.contract_test={target:'',filename:'Contract.test.js',rules:c.value.rubric.map((_,i)=>'R'+(i+1)),source:''}
+}
+function updateRules(event:Event){
+ if(c.value.contract_test)c.value.contract_test.rules=(event.target as HTMLInputElement).value.split(/[,，]/).map(id=>id.trim())
+}
 function form(){
  if(c.value.mode==='多文件项目'){
   c.value.language='Solidity'
@@ -38,7 +44,7 @@ async function upload(e:Event){
 <template>
  <div class="fields">
   <label>代码形式<select v-model="c.mode" @change="form"><option v-for="m in ['独立编程','程序补全','程序改错','多文件项目']" :key="m">{{m}}</option></select></label>
-  <label>语言<select v-model="c.language" :disabled="c.mode==='多文件项目'"><option v-for="l in ['Java','Python','C++','Solidity','纯文本']" :key="l">{{l}}</option></select></label>
+  <label>语言<select v-model="c.language" :disabled="c.mode==='多文件项目'"><option v-for="l in ['Java','Python','C','C++','Solidity','纯文本']" :key="l">{{l}}</option></select></label>
   <label>目标版本<input v-model="c.version"></label>
  </div>
  <template v-if="c.mode==='多文件项目'">
@@ -57,7 +63,25 @@ async function upload(e:Event){
  <label v-else>初始代码 <span v-if="c.mode==='程序补全'"><span v-pre>（使用 {{blank_1}} 等唯一编号）</span></span><textarea rows="6" v-model="c.template"></textarea></label>
  <label>输入说明<input v-model="c.input"></label><label>输出说明<input v-model="c.output"></label>
  <label>公开样例<textarea v-model="c.example"></textarea></label>
- <h3>人工评分项</h3>
+ <details v-if="c.language!=='Solidity'&&c.samples?.length">
+  <summary>学生自测 · 3 组公开用例（不计分）</summary>
+  <div v-for="(s,i) in c.samples" :key="i" class="fields">
+   <label>输入 {{i+1}}<textarea v-model="s.input"></textarea></label>
+   <label>预期输出<textarea v-model="s.expected"></textarea></label>
+  </div>
+ </details>
+ <details v-if="c.language==='Solidity'&&c.contract_test" open>
+  <summary>正式合约测试 · {{c.contract_test.filename}} · {{c.contract_test.rules.length}} 项</summary>
+  <div class="fields">
+   <label>目标合约<input v-model.trim="c.contract_test.target"></label>
+   <label>测试文件名<input v-model.trim="c.contract_test.filename"></label>
+   <label>评分项编号（按下方顺序，逗号分隔）<input :value="c.contract_test.rules.join(',')" @change="updateRules"></label>
+  </div>
+  <p>每个编号对应一个同名的 it 测试。仅填写可信的 JS 或 TS 脚本，学生不可见。</p>
+  <label>教师测试代码<textarea v-model="c.contract_test.source" rows="10"></textarea></label>
+ </details>
+ <button v-else-if="c.language==='Solidity'" type="button" @click="addContractTest">添加正式合约测试（必填）</button>
+ <h3>评分项</h3>
  <div v-for="(r,i) in c.rubric" :key="i" class="fields">
   <label>评分项<input v-model.trim="r.name"></label>
   <label>满分<input type="number" min="0.01" step="0.01" :value="r.points/100" @input="r.points=Math.round(Number(($event.target as HTMLInputElement).value)*100)"></label>

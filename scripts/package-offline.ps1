@@ -1,19 +1,20 @@
 #Requires -Version 7.0
 # Internal validation only. Keep the ordinary ExamPlate release independent.
 [CmdletBinding()]
-param([switch]$UseExistingBuild)
+param([switch]$UseExistingBuild,[string]$OutputDirectory)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $target='x86_64-pc-windows-msvc'
 $name='ExamJudge-Offline-Windows-x64'
-$base=Join-Path $root 'release\ExamPlate-H-Windows-x64'
+if (!$OutputDirectory) { $OutputDirectory=Join-Path $root 'release' }
+$base=Join-Path $OutputDirectory 'ExamPlate-H-Windows-x64'
 $flags=$env:RUSTFLAGS
 $oldPins=$env:EXAMJUDGE_MANIFEST_PINS
 $stage=$null
 Push-Location -LiteralPath $root
 try {
     if ($env:EXAMJUDGE_TOOLS -or $env:EXAMJUDGE_MANIFEST_PINS) {throw '请在未指定便携工具的开发终端打包'}
-    if (!$UseExistingBuild) { & .\scripts\package.ps1 }
+    if (!$UseExistingBuild) { & .\scripts\package.ps1 -OutputDirectory $OutputDirectory }
     if (!(Test-Path -LiteralPath 'judge/contract/node_modules/@nomicfoundation/edr-win32-x64-msvc/edr.win32-x64-msvc.node')) {
         npm.cmd ci --prefix judge/contract --ignore-scripts --no-audit --no-fund
         if ($LASTEXITCODE) {throw '本地链依赖安装失败'}
@@ -37,6 +38,9 @@ try {
     cargo build --locked --offline --release --target $target
     if ($LASTEXITCODE) {throw '离线程序构建失败'}
     Copy-Item -LiteralPath "target\$target\release\examplate.exe" -Destination "$dir\ExamJudge.exe"
+    Copy-Item -LiteralPath "$dir\ExamJudge.exe" -Destination "$dir\ExamPlate.exe"
+    & "$PSScriptRoot/prepare-browser.ps1" -Destination $dir
+    Copy-Item -LiteralPath 'docs\教师操作手册.html','docs\五语言编程题判卷.md','docs\AI复核说明.md' -Destination $dir
     $env:EXAMJUDGE_MANIFEST_PINS=$null
     # Restore the ordinary target for developer regression tests and packaging.
     cargo build --locked --offline --release --target $target
@@ -71,7 +75,7 @@ try {
             finally {$stream.Dispose()}
         }
     } finally {$archive.Dispose()}
-    $out=Join-Path $root "release\$name.zip"
+    $out=Join-Path $OutputDirectory "$name.zip"
     [IO.File]::Move($zip,$out,$true)
     Get-FileHash -LiteralPath $out
 } finally {

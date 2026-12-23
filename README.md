@@ -4,7 +4,7 @@
 
 ExamPlate 现支持按题型随机组卷。教师在「收卷与导出」保存原始答卷和 .examzip。只有 ExamJudge 生成正式成绩。新电脑可从 [Codex 入口](AGENTS.md) 接续开发。
 
-**T30 仍在进行。** Windows 开发版已支持[五语言整卷判题](docs/五语言编程题判卷.md)。Python、Java、C 和 C++ 在 Excel「测试用例」表填写输入、预期输出和分值。[Solidity](question-bank/solidity/README.md) 使用「合约测试」表。导入 .examzip 后进「判题」，点「一键判全部编程题」。旧考试包不会自动补入用例。第三阶段离线包尚未更新。
+**T30 仍在进行。** Windows 开发版已支持[五语言整卷判题](docs/五语言编程题判卷.md)。Python、Java、C 和 C++ 在 Excel「测试用例」表填写输入、预期输出和分值。[Solidity](question-bank/solidity/README.md) 使用「合约测试」表。导入 .examzip 后进「判题」，点「一键判全部编程题」。旧考试包不会自动补入用例。2026-12-23 已更新 Windows x64 离线包，包含同版本 ExamPlate、ExamJudge 和工具链。
 
 ExamJudge 打开考试包后，可在「判题」管理用例、导出任务、预览并导入[档案结果包 v2](docs/考试包协议.md)。建议分在「阅卷」中确认。也可用[合成考试包](reports/阅卷中心-20261220/本机判题演示.examzip)在「判题」选择 Python、Java、C 或 C++，点「开始本机判题」。自动核验参考程序，依据档案里的输入、预期输出和权重计算建议分，无需手动传递 JSON。未附 Excel 测试用例的旧题仍只运行内置可信样例。
 
@@ -112,7 +112,7 @@ ExamPlate 通过「测试用例」配置编程题。ExamJudge 通过「判题」
 
 每组独立启动受限的进程内 EVM，不启动网络节点，不使用钱包。组结束即销毁部署和交易状态。每份答卷计分前检查合约临时目录已清理。程序被强制结束时，在原目录重新启动以清理运行文件。保留考试档案、答卷和评分。详见[第三阶段验证记录](reports/T30第三阶段.md)。
 
-### 构建离线阅卷包
+### 构建离线考试和阅卷包
 
 在已加载 VS x64、Windows SDK、完整 Python、JDK、solc、Node 及 Rust 环境的 Windows 开发机执行。开发机使用 PowerShell 7，阅卷机不需要此构建步骤。
 
@@ -121,7 +121,7 @@ ExamPlate 通过「测试用例」配置编程题。ExamJudge 通过「判题」
 node tests/offline.mjs
 ~~~
 
-产物为 `release/ExamJudge-Offline-Windows-x64.zip`。普通考试平台 ZIP 不带语言环境。离线版把五套工具清单的 SHA-256 固定在程序中，只从 EXE 旁的 Toolchains 读取。不要直接替换编译器或混用不同版本的 EXE 和工具。重新打包前核对工具来源。当前副本仅供内部验证，工具再分发许可和真实干净系统验收待完成。详见[第三阶段验证记录](reports/T30第三阶段.md)。
+产物为 `release/ExamJudge-Offline-Windows-x64.zip`。完整解压后保留同目录的 ExamBrowser.zip，启动 ExamPlate.exe 组织考试。学生端在登记前检查浏览器，旧版可从教师机直接下载免安装 Chromium。教师可在监考页查看校验结果。监考页可开启 Python、Java、C、C++ 学生本地自测。学生使用已有的新版 Chrome 或 Edge，首次通过局域网加载资源，无需安装任何软件或访问互联网。Solidity 只在阅卷时运行正式测试。正式阅卷前先退出考试平台，再启动同目录的 ExamJudge.exe。普通考试平台 ZIP 内含浏览器自测环境，不带正式阅卷工具链。离线版把五套工具清单的 SHA-256 固定在程序中，只从 EXE 旁的 Toolchains 读取。不要直接替换编译器或混用不同版本的 EXE 和工具。重新打包前核对工具来源。当前副本仅供内部验证，工具再分发许可和真实干净系统验收待完成。详见[第三阶段验证记录](reports/T30第三阶段.md)。
 
 ### 在开发机单独验证便携工具链
 

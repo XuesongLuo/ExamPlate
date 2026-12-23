@@ -5,4 +5,6 @@ import './style.css'
 import './layout.css'
 
 const root = document.querySelector<HTMLElement>('#app')!
-createApp(root.dataset.role === 'teacher' ? Teacher : Student).mount(root)
+if(root.dataset.role==='teacher'||root.dataset.boot==='yes'){
+  createApp(root.dataset.role === 'teacher' ? Teacher : Student).mount(root)
+}

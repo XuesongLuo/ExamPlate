@@ -1,5 +1,6 @@
 mod backup;
 mod bank;
+mod browser;
 mod coding;
 mod exam;
 mod judge;
@@ -178,6 +179,9 @@ async fn serve() -> Result<()> {
             }
         }
     });
+    if !browser::available() {
+        eprintln!("免安装浏览器缺失或校验失败，请检查程序同目录 ExamBrowser.zip");
+    }
     let status = routes::TeacherStatus {
         data_dir: dir.display().to_string(),
         student_url: format!("http://{ip}:8081/"),

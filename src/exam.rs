@@ -72,6 +72,7 @@ pub fn student(pool: SqlitePool) -> Router {
 pub fn teacher(pool: SqlitePool) -> Router {
     Router::new()
         .route("/admin/api/sample/monitor", get(monitor))
+        .route("/admin/api/self-test", post(toggle_local))
         .route("/admin/api/autosave", axum::routing::put(set_autosave))
         .route("/admin/api/attempts/{id}/approve", post(approve))
         .with_state(pool)
@@ -280,7 +281,7 @@ async fn attempt(State(pool): State<SqlitePool>, h: HeaderMap) -> Result<Respons
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Json(json!({"autosave":seconds,"session_tag":digest(&key),"attempt":a,"answers":answers,"server_time":t,"items":items})).into_response())
+    Ok(Json(json!({"self_test":local_enabled(),"autosave":seconds,"session_tag":digest(&key),"attempt":a,"answers":answers,"server_time":t,"items":items})).into_response())
 }
 
 async fn heartbeat(State(pool): State<SqlitePool>, h: HeaderMap) -> Result<Json<Value>> {
@@ -289,7 +290,7 @@ async fn heartbeat(State(pool): State<SqlitePool>, h: HeaderMap) -> Result<Json<
     let t = now();
     let (id,end,seconds):(i64,i64,i64)=sqlx::query_as("UPDATE attempts SET heartbeat=? WHERE session_hash=? RETURNING id,(SELECT ends_at FROM exams WHERE id=attempts.exam_id),(SELECT seconds FROM save_policy)").bind(t).bind(cookie(&h)).fetch_optional(&mut *db).await?.ok_or(AUTH)?;
     Ok(Json(
-        json!({"autosave":seconds,"server_time":t,"ends_at":end,"receipt":crate::marking::receipt(&mut db,id).await?}),
+        json!({"self_test":local_enabled(),"autosave":seconds,"server_time":t,"ends_at":end,"receipt":crate::marking::receipt(&mut db,id).await?}),
     ))
 }
 
@@ -525,7 +526,7 @@ pub(crate) async fn monitor(State(pool): State<SqlitePool>) -> Result<Json<Value
         .fetch_one(&pool)
         .await?;
     Ok(Json(
-        json!({"autosave":seconds,"rows":rows,"server_time":t,"exams":exams}),
+        json!({"self_test":local_enabled(),"autosave":seconds,"rows":rows,"server_time":t,"exams":exams}),
     ))
 }
 #[derive(Deserialize)]
@@ -545,6 +546,14 @@ async fn approve(
     sqlx::query("INSERT INTO audit_log(exam_id,attempt_id,action,details) SELECT exam_id,id,'批准换机',? FROM attempts WHERE id=?").bind(json!({"request_id":req.request_id}).to_string()).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"approved":true})))
+}
+static LOCAL_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn local_enabled() -> bool {
+    LOCAL_TESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+async fn toggle_local(Json(on): Json<bool>) -> Json<Value> {
+    LOCAL_TESTS.store(on, std::sync::atomic::Ordering::Relaxed);
+    Json(json!({"enabled":on}))
 }
 fn check_tag(h: &HeaderMap) -> Result<()> {
     if h.get("x-session-tag")

@@ -5,7 +5,7 @@ import {initial,wire,answered,planSave,type Code} from './coding'
 import {api,HttpError,randomId,time} from './api'
 import {cache,prepare,changes,acknowledge,type Draft,type Sheet,type Answer} from './draft'
 type Item={coding?:Code,id:string,title:string,prompt:string,example?:string,kind?:string,options?:string[],points?:number}
-type Paper={attempt:{title:string,id:number,exam_id:number,student_no:string,name:string,class_name:string,revision:number,saved_at:number|null,current_item_id:string,ends_at:number},session_tag:string,server_time:number,items:Item[],answers:Answer[]}
+type Paper={self_test:boolean,attempt:{title:string,id:number,exam_id:number,student_no:string,name:string,class_name:string,revision:number,saved_at:number|null,current_item_id:string,ends_at:number},session_tag:string,server_time:number,items:Item[],answers:Answer[]}
 const lookup=ref(0),checkReceipt=ref(false)
 const who=ref({exam_id:0,class_name:'',student_no:'',name:''})
 const exams=ref<{id:number,title:string,classes:string[],ends_at:number}[]>([])
@@ -329,6 +329,7 @@ async function heartbeat(){
   if(tag!==paper.value?.session_tag)return
   disconnected.value=false
   if(r.receipt){received(r.receipt);return}
+  paper.value!.self_test=!!r.self_test
   configured.value=r.autosave??5
   calibrate(r.server_time,r.ends_at)
  }catch(e){
@@ -379,6 +380,7 @@ onMounted(()=>{
     <p v-if="error" class="warn" role="alert">{{error}}</p>
     <button class="enter" :disabled="busy">{{checkReceipt?'查询回执':'确认进入或恢复'}}</button>
     <p>{{!checkReceipt&&!chosen?'演练请使用模拟身份。':''}}换机后只能恢复教师机已确认的内容。</p>
+    <a href="/browser">检查浏览器兼容性或下载免安装浏览器</a>
    </section>
   </form>
   <section v-else-if="state==='receipt'&&receipt">
@@ -443,7 +445,7 @@ onMounted(()=>{
      <button class="alt" :disabled="!seconds" @click="current.flagged=!current.flagged;edit();flush()">{{current.flagged?'取消标记':'☆ 标记本题'}}</button>
     </div>
     <p style="white-space:pre-wrap">{{item.prompt}}</p><pre v-if="item.example">{{item.example}}</pre>
-    <CodeAnswer v-if="item.coding" :key="item.id" :config="item.coding" :value="current.value" :base="draft!.base.answers.find(a=>a.item_id===item!.id)!.value" :locked="finishing||!seconds" @change="codeEdit"/>
+    <CodeAnswer v-if="item.coding" :key="item.id" :local-enabled="paper?.self_test" :config="item.coding" :value="current.value" :base="draft!.base.answers.find(a=>a.item_id===item!.id)!.value" :locked="finishing||!seconds" @change="codeEdit"/>
     <div v-else-if="item.options?.length">
      <button v-for="(option,i) in item.options" :key="i" class="choice" :disabled="!seconds"
       :class="{alt:!current.value.split(',').includes(item.kind==='判断'?option:'ABCD'[i])}"

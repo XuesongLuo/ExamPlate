@@ -411,6 +411,7 @@ dependencies = [
  "anyhow",
  "axum",
  "calamine",
+ "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
  "include_dir",

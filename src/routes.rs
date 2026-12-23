@@ -22,14 +22,41 @@ pub struct TeacherStatus {
 }
 
 async fn asset(Path(name): Path<String>) -> Response {
+    if name.ends_with(".wasm") || name.ends_with(".bin") {
+        let Some(file) = WEB.get_file(format!("assets/{name}.gz")) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mime = if name.ends_with(".wasm") {
+            "application/wasm"
+        } else {
+            "application/octet-stream"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CONTENT_ENCODING, "gzip"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            Body::from(file.contents()),
+        )
+            .into_response();
+    }
     let mime = match name.rsplit_once('.') {
+        Some((_, "gz")) if name.contains(".tar") => "application/gzip",
         Some((_, "js")) => "text/javascript",
         Some((_, "css")) => "text/css",
         Some((_, "ttf")) => "font/ttf",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match WEB.get_file(format!("assets/{name}")) {
-        Some(file) => ([(header::CONTENT_TYPE, mime)], Body::from(file.contents())).into_response(),
+        Some(file) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            Body::from(file.contents()),
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -94,17 +121,31 @@ pub fn teacher(
     app
         .route(
             "/admin/api/status",
-            get(move || async move { Json(serde_json::json!({"data_dir":status.data_dir,"student_url":status.student_url,"csrf":key,"portable":portable,"exam_judge":status.exam_judge})) }),
+            get(move || async move { Json(serde_json::json!({"data_dir":status.data_dir,"student_url":status.student_url,"csrf":key,"portable":portable,"exam_judge":status.exam_judge,"browser_ready":!portable && crate::browser::available()})) }),
         )
         .merge(backups.routes())
         .layer(middleware::from_fn_with_state(csrf,local_only))
 }
 
 pub fn student(pool: SqlitePool) -> Router {
-    page("student.html").merge(exam::student(pool)).route(
-        "/api/status",
-        get(|| async { Json(std::collections::BTreeMap::<String, String>::new()) }),
-    )
+    page("student.html")
+        .route(
+            "/browser",
+            get(|| async {
+                Html(
+                    WEB.get_file("student.html")
+                        .unwrap()
+                        .contents_utf8()
+                        .unwrap(),
+                )
+            }),
+        )
+        .route("/browser/ExamBrowser.zip", get(crate::browser::download))
+        .merge(exam::student(pool))
+        .route(
+            "/api/status",
+            get(|| async { Json(std::collections::BTreeMap::<String, String>::new()) }),
+        )
 }
 
 #[cfg(test)]

@@ -37,6 +37,17 @@ pub struct Code {
     pub contract_test: Option<ContractTest>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub test_cases: Vec<TestCase>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<Sample>,
+    // Discard retired scripts when opening old archives.
+    #[serde(rename = "sample_script", skip_serializing)]
+    pub legacy_sample: Option<serde::de::IgnoredAny>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub input: String,
+    pub expected: String,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +144,28 @@ impl Code {
                 return Err("请为每个评分项配置测试用例，用例分值之和须等于该项满分");
             }
         }
+        if !self.samples.is_empty() {
+            if self.samples.len() != 3
+                || self.test_cases.len() != 8
+                || self
+                    .samples
+                    .iter()
+                    .any(|s| s.input.len() > 16384 || s.expected.len() > 16384)
+            {
+                return Err("自测题须有 3 组公开用例和 8 组计分用例，输入输出各限 16 KiB");
+            }
+            let mut inputs = HashSet::new();
+            for input in self
+                .samples
+                .iter()
+                .map(|s| &s.input)
+                .chain(self.test_cases.iter().map(|s| &s.input))
+            {
+                if !inputs.insert(crate::judge::normalized(input)) {
+                    return Err("公开和计分用例的输入不能重复");
+                }
+            }
+        }
         if let Some(t) = &self.contract_test {
             let safe = |s: &str| {
                 !s.is_empty()
@@ -160,7 +193,7 @@ impl Code {
                 return Err("请核对合约测试的语言、合约名、JS 或 TS 文件名、评分项编号及测试代码");
             }
         }
-        if self.rubric.len() > 100
+        if (self.contract_test.is_none() && self.rubric.len() > 100)
             || self
                 .rubric
                 .iter()
@@ -231,7 +264,11 @@ impl Code {
             .filter(|r| r.public)
             .map(|r| json!({"name":r.name,"points":r.points}))
             .collect();
-        json!({"language":self.language,"version":self.version,"mode":self.mode,"template":self.template,"input":self.input,"output":self.output,"example":self.example,"files":files,"dimensions":dimensions})
+        let mut public = json!({"language":self.language,"version":self.version,"mode":self.mode,"template":self.template,"input":self.input,"output":self.output,"example":self.example,"files":files,"dimensions":dimensions});
+        if self.language != "Solidity" && !self.samples.is_empty() {
+            public["samples"] = json!(self.samples);
+        }
+        public
     }
 }
 

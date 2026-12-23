@@ -162,7 +162,7 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
         "单例限时 1 至 60 秒，内存 128 至 2048 MiB"
     );
     ensure!(
-        (1..=64).contains(&c.cases.len()),
+        q.contract_test.is_some() || (1..=64).contains(&c.cases.len()),
         "每个版本需有 1 至 64 个用例"
     );
     let mut sums = vec![0; q.rubric.len()];
@@ -395,7 +395,7 @@ async fn create(
         .await,
     )
 }
-fn source(q: &Code, value: &str) -> Result<Value> {
+pub(crate) fn source(q: &Code, value: &str) -> Result<Value> {
     match q.mode.as_str() {
         "多文件项目" => {
             let project: Value = serde_json::from_str(value)?;
@@ -656,6 +656,55 @@ mod tests {
         assert_eq!(normalized("a\r\nb\n"), "a\nb");
         assert_ne!(normalized("a\n\n"), normalized("a"));
         assert_ne!(normalized("a "), normalized("a"));
+    }
+    #[test]
+    fn scripted_contract_count_follows_frozen_rules() {
+        for n in [1, 2, 7, 65, 101] {
+            let rules: Vec<_> = (0..n).map(|i| format!("R{i}")).collect();
+            let q = Code {
+                language: "Solidity".into(),
+                mode: "独立编程".into(),
+                rubric: rules
+                    .iter()
+                    .map(|name| crate::coding::Criterion {
+                        name: name.clone(),
+                        points: 100,
+                        guide: String::new(),
+                        public: false,
+                    })
+                    .collect(),
+                contract_test: Some(crate::coding::ContractTest {
+                    target: "X".into(),
+                    filename: "X.test.js".into(),
+                    source: rules
+                        .iter()
+                        .map(|id| format!("it('{id}',()=>{{}});"))
+                        .collect(),
+                    rules: rules.clone(),
+                }),
+                ..Default::default()
+            };
+            let mut c = Config {
+                image: String::new(),
+                environment: "a".repeat(64),
+                seconds: 20,
+                memory: 768,
+                cases: rules
+                    .into_iter()
+                    .enumerate()
+                    .map(|(rule, input)| Case {
+                        rule,
+                        input,
+                        expected: "PASS".into(),
+                        points: 100,
+                        public: false,
+                    })
+                    .collect(),
+            };
+            validate(&c, &q).unwrap();
+            c.cases.pop();
+            assert!(validate(&c, &q).is_err());
+        }
     }
     #[test]
     fn project_feedback_never_grades_manual_work() {

@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 [CmdletBinding()]
-param([switch]$UseExistingBuild)
+param([switch]$UseExistingBuild,[string]$OutputDirectory)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
@@ -28,7 +28,8 @@ try {
     $metadata=cargo metadata --offline --locked --format-version 1 --filter-platform $target | ConvertFrom-Json -AsHashtable
     if($LASTEXITCODE -ne 0){throw '读取依赖清单失败'}
     $name='ExamPlate-H-Windows-x64'
-    $output=Join-Path $root "release\$name"
+    if (!$OutputDirectory) { $OutputDirectory=Join-Path $root 'release' }
+    $output=Join-Path $OutputDirectory $name
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     $notice=[System.Text.StringBuilder]::new()
     $seen=[System.Collections.Generic.HashSet[string]]::new()
@@ -44,6 +45,12 @@ try {
         if($pkg.source){[void]$notice.AppendLine("$($pkg.name) $($pkg.version)  $($pkg.license)  $($pkg.repository)")}
     }
     Add-ExamPlateNotice 'Vue' 'web/node_modules/vue/LICENSE'
+    Add-ExamPlateNotice 'ExamBrowser.zip' 'web/browser-notices.txt'
+    Add-ExamPlateNotice 'Runno WASI 0.10.3' 'web/node_modules/@runno/wasi/LICENSE'
+    Add-ExamPlateNotice 'Runno Sandbox 0.10.3' 'web/node_modules/@runno/sandbox/LICENSE'
+    Add-ExamPlateNotice 'Browser Python and LLVM toolchains' 'web/runtime-notices.txt'
+    Add-ExamPlateNotice 'LiveCodes Java WASM 0.1.0 / TeaVM' 'web/node_modules/@live-codes/java-wasm/LICENSE'
+    Add-ExamPlateNotice 'Java WASM third-party notices' 'web/node_modules/@live-codes/java-wasm/THIRD-PARTY-NOTICES.md'
     Add-ExamPlateNotice 'Monaco Editor' 'web/node_modules/monaco-editor/LICENSE'
     Add-ExamPlateNotice 'Monaco Editor notices' 'web/node_modules/monaco-editor/ThirdPartyNotices.txt'
     foreach($pkg in $metadata.packages){
@@ -62,14 +69,15 @@ try {
     Copy-Item -LiteralPath 'docs\判题操作说明.md' -Destination $output -Force
     Copy-Item -LiteralPath 'docs\AI复核说明.md','scripts\start-ai.ps1' -Destination $output -Force
     Copy-Item -LiteralPath "$output\examplate.exe" -Destination "$output\ExamJudge.exe" -Force
-    $payload=@('examplate.exe','ExamJudge.exe','教师操作手册.html','判题操作说明.md','AI复核说明.md','start-ai.ps1','ThirdPartyNotices.txt')
+    & "$PSScriptRoot/prepare-browser.ps1" -Destination $output
+    $payload=@('examplate.exe','ExamJudge.exe','ExamBrowser.zip','教师操作手册.html','判题操作说明.md','AI复核说明.md','start-ai.ps1','ThirdPartyNotices.txt')
     $checks=foreach($item in $payload){
         $hash=(Get-FileHash -LiteralPath "$output\$item" -Algorithm SHA256).Hash
         "$hash  $item"
     }
     Set-Content -LiteralPath "$output\SHA256SUMS.txt" -Value $checks -Encoding utf8
     $files=($payload+'SHA256SUMS.txt') | ForEach-Object {Join-Path $output $_}
-    $archive=Join-Path $root "release\$name.zip"
+    $archive=Join-Path $OutputDirectory "$name.zip"
     Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
     $zip=[IO.Compression.ZipFile]::OpenRead($archive)
     try{

@@ -224,6 +224,7 @@ function saveQuestion(entry?:Entry){
   const data=entry?row(entry.q):[...cells.value]
   if(!['单选','多选'].includes(data[2]))data.fill('',4,8)
   const coding=entry?entry.q.coding:advanced.value&&data[2]==='编程'?config.value:null
+  if(!entry&&coding?.language==='Solidity'&&!coding.contract_test?.source.trim())throw Error('请添加正式合约测试并填写教师测试代码。')
   const payload=coding?{...coding,files:coding.files.map(({file_id,...f})=>f)}:null
   await post('questions',{revision:entry?.revision??editingRevision.value,coding:payload,cells:data,update:!!entry||updating.value,enabled:entry?!entry.enabled:editingEnabled.value})
   edit.value=false
@@ -356,7 +357,12 @@ onMounted(()=>run(load))
   <nav>
    <select aria-label="模板类型" v-model="mode" @change="clearImport" :disabled="busy"><option value="questions">试题</option><option value="roster">学生名单</option></select>
    <a :href="'/admin/api/templates/'+mode">下载空白模板</a>
+   <template v-if="mode==='questions'">
+    <a href="/admin/api/templates/programs">Python、Java、C、C++ 模板</a>
+    <a href="/admin/api/templates/solidity">Solidity 合约模板</a>
+   </template>
   </nav>
+  <p v-if="mode==='questions'">启用学生自测时，普通编程题在「公开用例」填 3 组，在「测试用例」另填 8 组隐藏计分数据，输入不能重复。Solidity 仅用于正式合约判题，请在「合约测试」填写可信 JS/TS 脚本，断言组数量按评分项设置。自测须在监考页开启。</p>
   <p>Python、Java、C、C++ 请在「评分项」和「测试用例」表按题号和评分项编号填写。输入、预期输出支持单元格内换行，分值合计须等于对应评分项满分。Solidity 使用「合约测试」表，项目题可附「项目文件」。{{mode==='roster'?'学号请按文本填写，保留开头的零。':'题型可填单选、多选、判断、填空、简答、编程。选择题填四个选项，答案如 A 或 A,C。判断题填对或错。'}}</p>
   <label>选择 XLSX 文件预览<input type="file" accept=".xlsx" :disabled="busy" @change="choose"></label>
   <template v-if="preview">

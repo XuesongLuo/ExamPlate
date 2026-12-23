@@ -13,6 +13,7 @@ try {
     npm.cmd --prefix judge/contract ci --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) {throw 'Hardhat worker dependency install failed'}
     if ($WithBrowser) {
+        & "$PSScriptRoot/prepare-browser.ps1" -Download
         npm.cmd run test:browser
         if ($LASTEXITCODE -ne 0) {throw 'Chromium install failed'}
     }
@@ -24,5 +25,6 @@ try {
     cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked
     if ($LASTEXITCODE -ne 0) {throw 'Rust build failed'}
     Copy-Item -LiteralPath 'target/debug/examplate.exe' -Destination 'target/debug/ExamJudge.exe' -Force
+    if ($WithBrowser) { & "$PSScriptRoot/prepare-browser.ps1" -Destination 'target/debug' }
     Write-Host 'Ready: target/debug/examplate.exe, target/debug/ExamJudge.exe'
 } finally {Pop-Location}

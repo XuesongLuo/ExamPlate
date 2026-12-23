@@ -5,6 +5,7 @@ export interface Status {
   csrf?: string
   data_dir?: string
   student_url?: string
+  browser_ready?: boolean
 }
 
 export async function loadStatus(teacher: boolean): Promise<Status> {

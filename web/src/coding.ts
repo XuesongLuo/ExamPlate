@@ -1,6 +1,6 @@
 export type SourceFile={file_id:string,path:string,source:string,editable:boolean,default_open:boolean}
 export type Rule={name:string,points:number,guide:string,public:boolean}
-export type Code={mode:string,language:string,version:string,template:string,input:string,output:string,example:string,files:SourceFile[],rubric:Rule[],dimensions?:Rule[]}
+export type Code={mode:string,language:string,version:string,template:string,input:string,output:string,example:string,files:SourceFile[],rubric:Rule[],dimensions?:Rule[],samples?:{input:string,expected:string}[],contract_test?:{rules:string[],target:string,filename:string,source:string}}
 export type Project={kind:'project',active_file_id:string,open_file_ids:string[],files:{file_id:string,source:string}[]}
 export function blankCode():Code{
  return {mode:'独立编程',language:'Java',version:'',template:'',input:'',output:'',example:'',files:[],rubric:[]}

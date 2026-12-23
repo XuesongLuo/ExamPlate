@@ -33,10 +33,11 @@ export function clear(dir){
  removeFiles(dir)
  roots.delete(dir)
 }
-export async function start(root,data,backup){
- const exe=join(root,'考试系统.exe')
- copyFileSync(binary,exe)
- const proc=spawn(exe,[data,'127.0.0.1',backup],{cwd:root,windowsHide:true,env:{SystemRoot:process.env.SystemRoot,TEMP:root,TMP:root,PATH:join(process.env.SystemRoot,'System32')}})
+export async function start(root,data,backup,{offline=false}={}){
+ const exe=offline?join(dirname(binary),'ExamPlate.exe'):join(root,'考试系统.exe')
+ if(!offline)copyFileSync(binary,exe)
+ const env=cleanJudgeEnv(root)
+ const proc=spawn(exe,[data,'127.0.0.1',backup],{cwd:root,windowsHide:true,env})
  const ended=once(proc,'exit')
  const stop=async()=>{if(proc.exitCode===null)proc.kill();await ended}
  proc.stderr.pipe(process.stderr)
@@ -45,7 +46,7 @@ export async function start(root,data,backup){
   const info=await (await fetch(teacher+'/admin/api/status')).json()
   assert.equal(info.data_dir,data)
   const admin=async(path,body)=>{
-   const res=await fetch(teacher+'/admin/api/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','x-csrf-token':info.csrf},body:JSON.stringify(body)})
+   const res=await fetch(teacher+'/admin/api/'+path,{method:body!==undefined?'POST':'GET',headers:{'Content-Type':'application/json','x-csrf-token':info.csrf},body:JSON.stringify(body)})
    const text=await res.text()
    if(!res.ok)throw Error(res.status+' '+text)
    return JSON.parse(text)

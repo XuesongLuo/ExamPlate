@@ -100,11 +100,12 @@ const TESTS: [&str; 6] = [
     "测试代码",
 ];
 const CASES: [&str; 5] = ["题号", "评分项编号", "输入", "预期输出", "分值"];
-const EXTRAS: [(&str, &[&str]); 4] = [
+const EXTRAS: [(&str, &[&str]); 5] = [
     ("评分项", &RUBRIC),
     ("项目文件", &FILES),
     ("合约测试", &TESTS),
     ("测试用例", &CASES),
+    ("公开用例", &["题号", "输入", "预期输出"]),
 ];
 const ROSTER: [&str; 3] = ["班级", "学号", "姓名"];
 fn headers(kind: &str) -> Result<&'static [&'static str]> {
@@ -114,7 +115,7 @@ fn headers(kind: &str) -> Result<&'static [&'static str]> {
         _ => Err("未知模板".into()),
     }
 }
-fn workbook(cols: &[&str]) -> std::result::Result<Vec<u8>, XlsxError> {
+fn workbook(cols: &[&str], kind: &str) -> std::result::Result<Vec<u8>, XlsxError> {
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
     let heading = Format::new()
@@ -134,12 +135,18 @@ fn workbook(cols: &[&str]) -> std::result::Result<Vec<u8>, XlsxError> {
     if cols.len() == 18 {
         sheet.set_name("试题")?;
         for (title, headers) in EXTRAS {
+            if (kind == "programs" && matches!(title, "项目文件" | "合约测试"))
+                || (kind == "solidity" && matches!(title, "测试用例" | "公开用例"))
+            {
+                continue;
+            }
             let tab = book.add_worksheet();
             tab.set_name(title)?
                 .set_freeze_panes(1, 0)?
                 .set_row_height(0, 25)?;
             for (i, h) in headers.iter().enumerate() {
-                if title == "测试用例" && *h != "分值" {
+                if matches!(title, "测试用例" | "公开用例" | "合约测试") && *h != "分值"
+                {
                     tab.set_column_format(i as u16, &text)?;
                 }
                 tab.set_column_width(
@@ -157,7 +164,12 @@ fn workbook(cols: &[&str]) -> std::result::Result<Vec<u8>, XlsxError> {
     book.save_to_buffer()
 }
 async fn template(Path(kind): Path<String>) -> Result<Response> {
-    let data = workbook(headers(&kind)?).map_err(|_| "模板生成失败")?;
+    let cols = if matches!(kind.as_str(), "programs" | "solidity") {
+        &QUESTIONS[..]
+    } else {
+        headers(&kind)?
+    };
+    let data = workbook(cols, &kind).map_err(|_| "模板生成失败")?;
     Ok((
         [
             (
@@ -384,6 +396,15 @@ async fn validate(db: &mut SqliteConnection, kind: &str, rows: &[Record]) -> Res
         if kind == "questions" {
             if let Err(e) = parse(row) {
                 errors.push(format!("第 {} 行：{}", r.line, e.0))
+            }
+            if r.coding
+                .as_ref()
+                .is_some_and(|c| c.language == "Solidity" && c.contract_test.is_none())
+            {
+                errors.push(format!(
+                    "第 {} 行：Solidity 编程题须在「合约测试」填写正式 JS/TS 测试代码",
+                    r.line
+                ));
             }
             if let Some(c) = &r.coding
                 && let Err(e) = c.check(0, false)
@@ -962,6 +983,11 @@ fn read_extras(
                     guide: v[4].clone(),
                     public: false,
                     points,
+                });
+            } else if title == "公开用例" {
+                c.samples.push(crate::coding::Sample {
+                    input: v[1].clone(),
+                    expected: v[2].clone(),
                 });
             } else if title == "测试用例" {
                 let Some(rule) = rule_ids
