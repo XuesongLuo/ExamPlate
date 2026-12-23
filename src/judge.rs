@@ -1,6 +1,7 @@
 mod ai;
 #[cfg(windows)]
 mod local;
+pub(crate) mod plan;
 use crate::{
     coding::Code,
     exam::{digest, token},
@@ -56,6 +57,7 @@ pub fn routes(pool: SqlitePool, archive: bool) -> Router {
         app
     };
     app.route("/admin/api/judge", get(list).post(create))
+        .route("/admin/api/judge/batch/{exam}", get(batch))
         .route("/admin/api/judge/{id}", get(detail).post(action))
         .route("/admin/api/judge/ai/{job}", axum::routing::post(ai::review))
         .layer(axum::Extension(Archive(archive)))
@@ -133,7 +135,7 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
             q.language.as_str(),
             "Java" | "Python" | "C++" | "C" | "Solidity"
         ) && if q.language == "Solidity" {
-            matches!(q.mode.as_str(), "多文件项目" | "独立编程")
+            q.contract_test.is_some() || matches!(q.mode.as_str(), "多文件项目" | "独立编程")
         } else {
             q.mode != "多文件项目"
         },
@@ -164,7 +166,30 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
         "每个版本需有 1 至 64 个用例"
     );
     let mut sums = vec![0; q.rubric.len()];
-    for case in &c.cases {
+    if let Some(test) = &q.contract_test {
+        q.check(0, false).map_err(anyhow::Error::msg)?;
+        ensure!(
+            c.image.is_empty() && c.cases.len() == test.rules.len(),
+            "脚本测试只能在 ExamJudge 本机验证全部评分项"
+        );
+    }
+    if !q.test_cases.is_empty() {
+        q.check(0, false).map_err(anyhow::Error::msg)?;
+        ensure!(
+            c.image.is_empty()
+                && c.cases.len() == q.test_cases.len()
+                && c.cases
+                    .iter()
+                    .zip(&q.test_cases)
+                    .all(|(case, t)| !case.public
+                        && case.rule == t.rule
+                        && case.points == t.points
+                        && case.input == t.input
+                        && case.expected == t.expected),
+            "用例与冻结的输入、预期输出或分值不符"
+        );
+    }
+    for (index, case) in c.cases.iter().enumerate() {
         ensure!(
             case.rule < sums.len() && case.input.len() <= 16384 && case.expected.len() <= 16384,
             "评分项无效或单例文本超过 16 KiB"
@@ -177,7 +202,22 @@ fn validate(c: &Config, q: &Code) -> Result<()> {
             },
             "公开样例须为零分，计分用例须为正分"
         );
-        if q.language == "Solidity" {
+        if let Some(test) = &q.contract_test {
+            ensure!(
+                case.rule == index
+                    && case.input == test.rules[index]
+                    && case.expected == "PASS"
+                    && !case.public
+                    && case.points == q.rubric[index].points,
+                "测试编号、顺序或分值与冻结试卷不符"
+            );
+        } else if q.language == "Solidity" && case.input.trim_start().starts_with('{') {
+            ensure!(
+                case.expected == "PASS" && !case.public && q.mode == "独立编程",
+                "单合约测试必须是私有计分用例，预期为 PASS"
+            );
+            plan::validate(&case.input)?;
+        } else if q.language == "Solidity" {
             ensure!(
                 case.input.len() <= 64
                     && !case.input.is_empty()
@@ -271,7 +311,8 @@ async fn catalog(pool: SqlitePool) -> Result<Value> {
     let mut out = vec![];
     for (exam, title, item, s) in rows {
         let q: Value = serde_json::from_str(&s)?;
-        out.push(json!({"exam":exam,"title":title,"item":item,"prompt":q["prompt"],"language":q["coding"]["language"],"rubric":q["coding"]["rubric"]}));
+        out.push(json!({"exam":exam,"title":title,"item":item,"prompt":q["prompt"],"language":q["coding"]["language"],"rubric":q["coding"]["rubric"],
+            "test_cases":q["coding"]["test_cases"],"contract_test":q["coding"]["contract_test"],"compiler":q["coding"]["version"]}));
     }
     let versions: Vec<(i64, i64, String, bool, bool)> = sqlx::query_as(
         "SELECT id,exam_id,item_id,verified,paused FROM judge_versions WHERE exam_id IN (SELECT id FROM exams WHERE cancelled_at IS NULL) ORDER BY id DESC",
@@ -279,6 +320,28 @@ async fn catalog(pool: SqlitePool) -> Result<Value> {
     .fetch_all(&pool)
     .await?;
     Ok(json!({"items":out,"versions":versions,"ai_ready":ai::ready(),"windows":cfg!(windows)}))
+}
+// Derive the batch from actual snapshots so a random paper never queues
+// questions the student did not draw. Reopening needs no in-memory run state.
+async fn batch(State(pool): State<SqlitePool>, Path(exam): Path<i64>) -> Response {
+    reply(async {
+ let rows:Vec<String>=sqlx::query_scalar(concat!(include_str!("judge/candidates.sql"),r#"
+ SELECT json_object('item',s.item_id,'attempt',a.id,'student',a.student_no,'name',a.name,'group',a.class_name,
+ 'grade',g.status,'total',g.total,'answered',coalesce(b.answered,0),'version',g.version,
+ 'job',j.id,'state',j.state,'reason',json_extract(j.details,'$[0].detail'),'reference',ref.state,
+ 'eligible',c.id IS NOT NULL,'advice',r.job IS NOT NULL)
+ FROM snapshots s JOIN attempts a ON a.id=s.attempt_id
+ JOIN exam_items i ON i.exam_id=a.exam_id AND i.item_id=s.item_id
+ JOIN grades g ON g.attempt_id=a.id AND g.item_id=s.item_id
+ LEFT JOIN answers b ON b.attempt_id=a.id AND b.item_id=s.item_id
+ LEFT JOIN judge_latest j ON j.attempt=a.id AND j.item_id=s.item_id
+ LEFT JOIN judge_latest ref ON ref.exam_id=a.exam_id AND ref.item_id=s.item_id AND ref.attempt IS NULL
+ LEFT JOIN candidates c ON c.id=j.id
+ LEFT JOIN ai_reviews r ON r.job=j.id
+ WHERE a.exam_id=? AND json_extract(i.private_json,'$.coding.language') IN ('Python','Java','C','C++','Solidity')
+ ORDER BY i.position,a.class_name,a.student_no,a.id"#)).bind(exam).fetch_all(&pool).await?;
+ Ok(Value::Array(rows.iter().map(|s|serde_json::from_str(s)).collect::<serde_json::Result<Vec<_>>>()?))
+ }.await)
 }
 async fn detail(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> Response {
     reply(history(pool, id).await)
@@ -289,7 +352,7 @@ async fn history(pool: SqlitePool, id: i64) -> Result<Value> {
             .bind(id)
             .fetch_one(&pool)
             .await?;
-    let jobs:Vec<String>=sqlx::query_scalar("SELECT json_object('id',j.id,'eligible',EXISTS(SELECT 1 FROM ai_candidates c WHERE c.id=j.id),'ai',json((SELECT advice FROM ai_reviews r WHERE r.job=j.id)),'attempt',j.attempt,'group',a.class_name,'student',a.student_no,'name',a.name,'grade',(SELECT status FROM grades WHERE attempt_id=j.attempt AND item_id=(SELECT item_id FROM judge_versions WHERE id=j.version)),'round',j.round,'state',j.state,'details',json(j.details),'scores',json(j.scores),'created',j.created,'updated',j.updated,'digest',j.digest) FROM judge_jobs j LEFT JOIN attempts a ON a.id=j.attempt WHERE j.version=? ORDER BY j.id DESC").bind(id).fetch_all(&pool).await?;
+    let jobs:Vec<String>=sqlx::query_scalar(concat!(include_str!("judge/candidates.sql"),"SELECT json_object('id',j.id,'eligible',EXISTS(SELECT 1 FROM candidates c WHERE c.id=j.id),'ai',json((SELECT advice FROM ai_reviews r WHERE r.job=j.id)),'attempt',j.attempt,'group',a.class_name,'student',a.student_no,'name',a.name,'grade',(SELECT status FROM grades WHERE attempt_id=j.attempt AND item_id=(SELECT item_id FROM judge_versions WHERE id=j.version)),'round',j.round,'state',j.state,'details',json(j.details),'scores',json(j.scores),'created',j.created,'updated',j.updated,'digest',j.digest) FROM judge_jobs j LEFT JOIN attempts a ON a.id=j.attempt WHERE j.version=? ORDER BY j.id DESC")).bind(id).fetch_all(&pool).await?;
     let affected:Vec<(i64,String,bool)>=sqlx::query_as("SELECT a.id,a.class_name,coalesce(b.answered,0) FROM attempts a JOIN snapshots s ON s.attempt_id=a.id LEFT JOIN answers b ON b.attempt_id=a.id AND b.item_id=s.item_id WHERE a.exam_id=? AND s.item_id=? ORDER BY a.id").bind(exam).bind(item).fetch_all(&pool).await?;
     Ok(
         json!({"config":serde_json::from_str::<Value>(&s)?,"jobs":jobs.iter().map(|j|serde_json::from_str::<Value>(j)).collect::<std::result::Result<Vec<_>,_>>()?,"affected":affected}),
@@ -435,6 +498,10 @@ async fn operate(pool: SqlitePool, id: i64, m: Action, archive: bool) -> Result<
             .await?;
     ensure!(last == id, "历史版本只读，请刷新");
     let mut response = json!({"ok":true});
+    ensure!(
+        !q.automated() || !matches!(m.op.as_str(), "dispatch" | "import" | "preview"),
+        "题库测试仅支持本机隔离判题"
+    );
     match m.op.as_str() {
         "pause" | "resume" => {
             sqlx::query("UPDATE judge_versions SET paused=? WHERE id=?")

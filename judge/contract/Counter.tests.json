@@ -1,0 +1,21 @@
+{
+  "tests": [
+    {"rule":1,"points":5,"name":"初始值正确","steps":[
+      {"op":"read","method":"count()","equals":0}
+    ]},
+    {"rule":1,"points":5,"name":"单次递增","steps":[
+      {"op":"send","method":"increment()"},
+      {"op":"read","method":"count()","equals":1}
+    ]},
+    {"rule":1,"points":5,"name":"连续递增","steps":[
+      {"op":"send","method":"increment()"},
+      {"op":"send","method":"increment()"},
+      {"op":"read","method":"count()","equals":2}
+    ]},
+    {"rule":1,"points":5,"name":"重置计数","steps":[
+      {"op":"send","method":"increment()"},
+      {"op":"send","method":"reset()"},
+      {"op":"read","method":"count()","equals":0}
+    ]}
+  ]
+}

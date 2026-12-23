@@ -1,24 +1,69 @@
 // A single invocation owns one in-memory provider and one fixed assertion group.
 // No socket, fork, wallet, user script, filesystem cache or shared chain.
 'use strict'
-const {Provider,EdrContext,SpecId,MineOrdering}=require('./tools/edr.node')
 const assert=require('node:assert/strict')
+const hash32=s=>typeof s==='string'&&/^0x[0-9a-f]{64}$/i.test(s)
+// Provider failures must exit nonzero. Only verified contract behavior can fail a rubric.
+function validateReceipt(hash,r){
+ if(!hash32(hash)||r?.transactionHash!==hash||!['0x0','0x1'].includes(r.status)||!Array.isArray(r.logs))
+  throw Error('invalid receipt')
+ for(const l of r.logs){
+  if(!/^0x[0-9a-f]{40}$/i.test(l?.address)||!Array.isArray(l.topics)||!l.topics.every(hash32)||
+     typeof l.data!=='string'||!/^0x([0-9a-f]{2})*$/i.test(l.data))throw Error('invalid log')
+ }
+ if(r.status==='0x0'&&r.logs.length)throw Error('inconsistent revert receipt')
+}
 const word=n=>BigInt(n).toString(16).padStart(64,'0')
 const accounts=[101,102,103].map(n=>'0x'+word(n).slice(-40))
 const [owner,student,other]=accounts
 const selectors={
  configure:'e470d5cf',register:'1aa3a008',points:'358b8166',registered:'b2dd5c07',
- deduct:'47055321',claim:'4e71d92d',redeem:'db006a75',stock:'bdf3c4ae',set:'60fe47b1',value:'3fa4f245'
+ deduct:'47055321',claim:'4e71d92d',redeem:'db006a75',stock:'bdf3c4ae'
 }
 const events={
- Updated:'0x3eaf52d76d675c02ceed20f7ebcafbd308b4b8f24b33233e3c631749f1fbf23a',
  Redeemed:'0xf3a670cd3af7d64b488926880889d08a8585a138ff455227af6737339a1ec262'
 }
 function encode(name,args){
  if(!Object.hasOwn(selectors,name))throw Error('unknown method')
  return '0x'+selectors[name]+args.map(word).join('')
 }
-async function run({group,code}){
+// A frozen v1 "storage" case is one all-or-nothing test, even in a newer archive.
+const legacyStorage={name:'Box.sol · 写入、事件通过，回滚后仍为 7',steps:[
+ {op:'send',method:'set(uint256)',args:[7]},
+ {op:'event',method:'Updated(address,uint256)',args:['$sender',7]},
+ {op:'read',method:'value()',equals:7},
+ {op:'revert',method:'set(uint256)',args:[101]},
+ {op:'read',method:'value()',equals:7}
+]}
+async function executePlan(plan,{address,methods,sender,rpc,tx}){
+ let receipt
+ for(const [i,{op,method,args=[],equals}] of plan.steps.entries()){
+  const label=plan.name+' · 第'+(i+1)+'步 '+method
+  const encoded=args.map(v=>word(v==='$sender'?sender:v)).join('')
+  if(op==='event'){
+   const topic=await rpc('web3_sha3','0x'+Buffer.from(method).toString('hex'))
+   if(!hash32(topic)||!receipt)throw Error('invalid event context')
+   const logs=receipt.logs.filter(l=>l.address===address&&l.topics.length===1&&l.topics[0]===topic)
+   assert.equal(logs.length,1,label+' 事件数量错误')
+   assert.equal(logs[0].data,'0x'+encoded,label+' 事件参数不匹配')
+   receipt=undefined
+   continue
+  }
+  if(!Object.hasOwn(methods,method))assert.fail(label+' 接口不存在')
+  const data='0x'+methods[method]+encoded
+  if(op==='read'){
+   const value=await rpc('eth_call',{from:sender,to:address,data,gas:'0x100000'},'latest')
+   if(!hash32(value))throw Error('invalid return')
+   assert.equal(BigInt(value),BigInt(equals),label+' 预期 '+equals+'，实际 '+BigInt(value))
+   receipt=undefined
+  }else if(op==='send'||op==='revert'){
+   receipt=await tx(sender,address,data,label,op==='revert')
+  }else throw Error('unknown test operation')
+ }
+ return plan.name+' · '+plan.steps.length+' 步通过'
+}
+async function run({group,code,target,methods}){
+ const {Provider,EdrContext,SpecId,MineOrdering}=require('./tools/edr.node')
  const p=await Provider.withConfig(new EdrContext(),{
   allowBlocksWithSameTimestamp:false,allowUnlimitedContractSize:false,
   bailOnCallFailure:true,bailOnTransactionFailure:false,blockGasLimit:10000000n,
@@ -43,11 +88,10 @@ async function run({group,code}){
   if(++count>16)throw Error('transaction limit')
   const hash=await rpc('eth_sendTransaction',{from,to,data,gas:'0x3d0900'})
   const receipt=await rpc('eth_getTransactionReceipt',hash)
-  if(!['0x0','0x1'].includes(receipt.status))throw Error('invalid receipt')
+  validateReceipt(hash,receipt)
   if(receipt.status==='0x0'){
    const trace=await rpc('debug_traceTransaction',hash,{disableMemory:true,disableStack:true,disableStorage:true})
    if(trace.pass!==false||trace.structLogs?.at(-1)?.opName!=='REVERT')throw Error('unconfirmed revert')
-   assert.equal(receipt.logs.length,0,label+' 回滚后仍有日志')
   }
   assert.equal(receipt.status,revert?'0x0':'0x1',label+(revert?' 应回滚却成功':' 调用意外回滚'))
   return receipt
@@ -73,20 +117,16 @@ async function run({group,code}){
   assert.equal(matches.length,1,contracts.get(to)+'.sol · '+name+' 事件数量错误')
   assert.equal(matches[0].data,'0x'+args.map(word).join(''),name+' 事件参数不匹配')
  }
- if(group==='storage'){
-  const box=await deploy('Box')
-  const receipt=await send(student,box,'set',[7])
-  await check(box,'value',7)
-  event(receipt,box,'Updated',student,7)
-  await send(student,box,'set',[101],true)
-  await check(box,'value',7)
-  return 'Box.sol · set(7) 写入、读取、Updated 事件通过，set(101) 回滚后仍为 7'
+ if(methods){
+  const plan=group==='storage'?legacyStorage:JSON.parse(group)
+  return executePlan(plan,{address:await deploy(target),methods,sender:student,rpc,tx})
  }
  const s=await deploy('StudentManager')
  const t=await deploy('TaskManager',s)
  const r=await deploy('RewardManager',s)
  for(const address of [t,r]){
   const slot=await rpc('eth_getStorageAt',address,'0x0','latest')
+  if(!hash32(slot))throw Error('invalid storage word')
   assert.equal(BigInt(slot),BigInt(s),contracts.get(address)+'.sol 构造器关联失败')
  }
  if(group==='deploy')return '三个合约部署成功，学生合约地址关联正确'
@@ -129,9 +169,12 @@ async function run({group,code}){
  await balance(3)
  return '余额不足已回滚，积分保持 3，库存保持 1'
 }
+module.exports={validateReceipt,executePlan}
+if(require.main===module){
 const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'))
 run(input).then(detail=>({ok:true,detail}),error=>{
  if(error instanceof assert.AssertionError)return {ok:false,detail:error.message}
  throw error
 }).then(result=>process.stdout.write(JSON.stringify(result),()=>process.exit(0)))
  .catch(error=>{console.error(error.message);process.exit(1)})
+}

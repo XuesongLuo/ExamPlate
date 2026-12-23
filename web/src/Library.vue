@@ -357,7 +357,7 @@ onMounted(()=>run(load))
    <select aria-label="模板类型" v-model="mode" @change="clearImport" :disabled="busy"><option value="questions">试题</option><option value="roster">学生名单</option></select>
    <a :href="'/admin/api/templates/'+mode">下载空白模板</a>
   </nav>
-  <p>试题可附带「评分项」和「项目文件」工作表。每表最多 2,000 条、5 MB。{{mode==='roster'?'学号请按文本填写，保留开头的零。':'题型可填单选、多选、判断、填空、简答、编程。选择题填四个选项，答案如 A 或 A,C。判断题填对或错。'}}</p>
+  <p>Python、Java、C、C++ 请在「评分项」和「测试用例」表按题号和评分项编号填写。输入、预期输出支持单元格内换行，分值合计须等于对应评分项满分。Solidity 使用「合约测试」表，项目题可附「项目文件」。{{mode==='roster'?'学号请按文本填写，保留开头的零。':'题型可填单选、多选、判断、填空、简答、编程。选择题填四个选项，答案如 A 或 A,C。判断题填对或错。'}}</p>
   <label>选择 XLSX 文件预览<input type="file" accept=".xlsx" :disabled="busy" @change="choose"></label>
   <template v-if="preview">
    <b>{{file?.name}} · {{preview.rows.length}} 行</b>

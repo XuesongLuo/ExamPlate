@@ -32,6 +32,27 @@ pub struct Code {
     pub example: String,
     pub rubric: Vec<Criterion>,
     pub files: Vec<File>,
+    // Teacher-only text. Never attach to editable project files or execute on import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract_test: Option<ContractTest>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub test_cases: Vec<TestCase>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct TestCase {
+    pub rule: usize,
+    pub input: String,
+    pub expected: String,
+    pub points: i64,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ContractTest {
+    pub target: String,
+    pub filename: String,
+    pub rules: Vec<String>,
+    pub source: String,
 }
 pub fn safe_path(path: &str) -> bool {
     path.ends_with(".sol")
@@ -73,6 +94,9 @@ fn resolves(file: &File, import: &str, files: &[File]) -> bool {
     files.iter().any(|f| f.path == path)
 }
 impl Code {
+    pub fn automated(&self) -> bool {
+        self.contract_test.is_some() || !self.test_cases.is_empty()
+    }
     pub fn check(&self, points: i64, finalize: bool) -> Result<(), &'static str> {
         if !matches!(
             self.mode.as_str(),
@@ -82,6 +106,59 @@ impl Code {
         }
         if self.language.trim().is_empty() {
             return Err("请指定代码语言");
+        }
+        if !self.test_cases.is_empty() {
+            if self.test_cases.len() > 64
+                || !matches!(self.language.as_str(), "Python" | "Java" | "C" | "C++")
+                || self.mode == "多文件项目"
+            {
+                return Err("测试用例仅支持 Python、Java、C、C++ 单文件题，每题最多 64 个用例");
+            }
+            let mut sums = vec![0i64; self.rubric.len()];
+            for t in &self.test_cases {
+                if t.rule >= sums.len()
+                    || !(1..=100_000_000).contains(&t.points)
+                    || t.input.len() > 16384
+                    || t.expected.len() > 16384
+                {
+                    return Err("测试用例编号、分值无效或输入输出超过 16 KiB");
+                }
+                sums[t.rule] += t.points;
+            }
+            if sums
+                .iter()
+                .zip(&self.rubric)
+                .any(|(sum, r)| *sum != r.points)
+            {
+                return Err("请为每个评分项配置测试用例，用例分值之和须等于该项满分");
+            }
+        }
+        if let Some(t) = &self.contract_test {
+            let safe = |s: &str| {
+                !s.is_empty()
+                    && s.len() <= 120
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            };
+            if self.language != "Solidity"
+                || !safe(&t.filename)
+                || t.filename.starts_with('.')
+                || t.filename.contains("..")
+                || ![".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]
+                    .iter()
+                    .any(|ext| t.filename.ends_with(ext))
+                || !safe(&t.target)
+                || t.target.contains(['.', '-'])
+                || t.target.starts_with(|c: char| c.is_ascii_digit())
+                || t.source.trim().is_empty()
+                || t.source.encode_utf16().count() > 32767
+                || t.rules.is_empty()
+                || t.rules.len() != self.rubric.len()
+                || t.rules.iter().any(|s| s.trim().is_empty())
+                || t.rules.iter().collect::<HashSet<_>>().len() != t.rules.len()
+            {
+                return Err("请核对合约测试的语言、合约名、JS 或 TS 文件名、评分项编号及测试代码");
+            }
         }
         if self.rubric.len() > 100
             || self

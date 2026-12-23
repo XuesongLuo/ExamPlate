@@ -1,4 +1,4 @@
-//! Only dispatch compiled-in sources, even when a snapshot comes from an untrusted archive.
+//! The archived standard-I/O path is separate from legacy built-in probes.
 use super::*;
 
 fn language(name: &str) -> Result<&'static str> {
@@ -92,6 +92,7 @@ pub(crate) fn run(program: Trusted, inputs: &[String], seconds: u32, memory: u32
         .tempdir()?;
     let cases: Vec<_> = inputs.iter().map(|x| (x.as_str(), "")).collect();
     let plan = Plan {
+        student: false,
         cases: &cases,
         seconds: seconds.into(),
         memory: memory as usize,
@@ -119,6 +120,73 @@ pub(crate) fn run(program: Trusted, inputs: &[String], seconds: u32, memory: u32
     }
     Ok(v)
 }
+// No filenames, compiler flags or entry points come from the archive.
+pub(crate) fn submission(
+    name: &str,
+    source: &str,
+    inputs: &[String],
+    seconds: u32,
+    memory: u32,
+) -> Result<Value> {
+    let lang = language(name)?;
+    ready()?;
+    let root = tempfile::Builder::new()
+        .prefix("ExamJudge-Local-")
+        .tempdir()?;
+    let cases: Vec<_> = inputs.iter().map(|s| (s.as_str(), "")).collect();
+    let plan = Plan {
+        student: true,
+        cases: &cases,
+        seconds: seconds.into(),
+        memory: memory as usize,
+    };
+    let result = execute_plan(lang, root.path(), source, None, &plan);
+    cleanup::CHECKS.confirm(cleanup::remove(root.path()))?;
+    ready()?;
+    let v = result?;
+    let build = &v["build"];
+    ensure!(build["isolated"] == true, "编译未隔离");
+    if build["status"] != "正常退出" {
+        let log = format!(
+            "{}\n{}",
+            build["stdout"].as_str().unwrap_or_default(),
+            build["stderr"].as_str().unwrap_or_default()
+        );
+        let known = match lang {
+            "python" => ["SyntaxError", "IndentationError", "TabError"]
+                .iter()
+                .any(|s| log.contains(s)),
+            "java" => log.contains("Main.java:") && log.contains("compiler.err."),
+            _ => {
+                ["main.c(", "main.cpp(", "main.c:", "main.cpp:"]
+                    .iter()
+                    .any(|s| log.contains(s))
+                    && (log.contains("error:") || log.contains("error C") || log.contains("错误 C"))
+            }
+        };
+        ensure!(build["status"] == "非正常退出" && known, "编译环境异常");
+        return Ok(v);
+    }
+    ensure!(
+        v["link"].is_null() || v["link"]["status"] == "正常退出",
+        "链接异常"
+    );
+    let cases = v["cases"].as_array().context("用例执行异常")?;
+    ensure!(cases.len() == inputs.len(), "缺少测试结果");
+    for c in cases {
+        let out = &c["out"];
+        if lang == "java" && out["status"] == "非正常退出" {
+            let log = out["stderr"].as_str().unwrap_or_default();
+            ensure!(
+                !log.contains("Could not create the Java Virtual Machine")
+                    && !log.contains("Could not reserve enough space")
+                    && !log.contains("Error occurred during initialization"),
+                "JVM 启动异常"
+            );
+        }
+    }
+    Ok(v)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +201,7 @@ mod tests {
                 source,
                 None,
                 &Plan {
+                    student: false,
                     cases: &[],
                     seconds: 3,
                     memory: 512,

@@ -4,6 +4,7 @@ use crate::coding::Code;
 use std::{collections::BTreeMap, env, os::windows::fs::MetadataExt, path::PathBuf};
 
 const BOX: &str = include_str!("../../../../judge/contract/Box.sol");
+const COUNTER: &str = include_str!("../../../../judge/contract/Counter.sol");
 const REF: &str = include_str!("../../../../judge/contract/reference.json");
 const READONLY: &str = include_str!("../../../../judge/contract/readonly.json");
 const GROUPS: [&str; 6] = [
@@ -14,19 +15,37 @@ const GROUPS: [&str; 6] = [
     "redeem",
     "event",
 ];
-const BOX_FILE: &str = "contracts/Box.sol";
 type Sources = BTreeMap<String, String>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Program {
     Box,
+    BoxNoLimit,
+    Counter,
+    CounterNoReset,
     Points,
     MissingPermission,
     Invalid,
 }
+impl Program {
+    fn target(self) -> Option<&'static str> {
+        match self {
+            Self::Box | Self::BoxNoLimit => Some("Box"),
+            Self::Counter | Self::CounterNoReset => Some("Counter"),
+            _ => None,
+        }
+    }
+}
 fn sources(program: Program) -> Result<Sources> {
-    if program == Program::Box {
-        return Ok([(BOX_FILE.to_owned(), BOX.to_owned())].into());
+    if let Some(name) = program.target() {
+        let source = match program {
+            Program::Box => BOX.to_owned(),
+            Program::BoxNoLimit => BOX.replace("require(next <= 100, \"limit\");", ""),
+            Program::Counter => COUNTER.to_owned(),
+            Program::CounterNoReset => COUNTER.replace("count = 0;", ""),
+            _ => unreachable!(),
+        };
+        return Ok([(format!("contracts/{name}.sol"), source)].into());
     }
     let mut files: Sources = serde_json::from_str(REF)?;
     let student = files
@@ -46,7 +65,20 @@ fn sources(program: Program) -> Result<Sources> {
 pub(crate) fn select(q: &Code, text: &str) -> Result<Option<Program>> {
     let normalized = text.replace("\r\n", "\n");
     if q.mode == "独立编程" {
-        return Ok((normalized.trim_end() == BOX.trim_end()).then_some(Program::Box));
+        for p in [
+            Program::Box,
+            Program::BoxNoLimit,
+            Program::Counter,
+            Program::CounterNoReset,
+        ] {
+            if sources(p)?
+                .values()
+                .any(|s| normalized.trim_end() == s.replace("\r\n", "\n").trim_end())
+            {
+                return Ok(Some(p));
+            }
+        }
+        return Ok(None);
     }
     if q.mode != "多文件项目" {
         return Ok(None);
@@ -159,19 +191,25 @@ pub(crate) fn run(p: Program, groups: &[String], seconds: u32, memory: u32) -> R
     ready()?;
     ensure!(
         !groups.is_empty()
-            && groups.iter().all(|g| if p == Program::Box {
-                g == "storage"
+            && groups.len() <= 64
+            && groups.iter().all(|g| if p.target().is_some() {
+                (g == "storage" && p.target() == Some("Box"))
+                    || crate::judge::plan::validate(g).is_ok()
             } else {
                 GROUPS.contains(&g.as_str())
             }),
         "未知合约断言组"
     );
+    with_workspace(|root| execute_groups(root, p, groups, seconds, memory))
+}
+pub(super) fn with_workspace(f: impl FnOnce(&Path) -> Result<Value>) -> Result<Value> {
+    ready()?;
     let root = workspace()?;
     cleanup::CHECKS.confirm(sweep(&root))?;
     fs::create_dir(&root)?;
     let result = (|| {
         fs::write(root.join("owner"), OWNER)?;
-        execute_groups(&root, p, groups, seconds, memory)
+        f(&root)
     })();
     cleanup::CHECKS.confirm(sweep(&root))?;
     result
@@ -185,7 +223,7 @@ fn execute_groups(
     memory: u32,
 ) -> Result<Value> {
     let mut files = sources(p)?;
-    if p != Program::Box {
+    if p.target().is_none() {
         files.extend(serde_json::from_str::<Sources>(READONLY)?)
     }
     let source: BTreeMap<_, _> = files
@@ -193,7 +231,7 @@ fn execute_groups(
         .map(|(k, v)| (k, json!({"content":v})))
         .collect();
     let input = json!({"language":"Solidity","sources":source,"settings":{"evmVersion":"cancun",
-        "optimizer":{"enabled":true,"runs":200},"outputSelection":{"*":{"*":["evm.bytecode.object"]}}}});
+        "optimizer":{"enabled":true,"runs":200},"outputSelection":{"*":{"*":["evm.bytecode.object","evm.methodIdentifiers"]}}}});
     let dir = root.join("compile");
     fs::create_dir(&dir)?;
     let mut cmd = tool(&["solc"], &dir)?;
@@ -226,8 +264,9 @@ fn execute_groups(
         );
     }
     ensure!(p != Program::Invalid, "编译器未发现预期语法错误");
-    let names: &[&str] = if p == Program::Box {
-        &["Box"]
+    let target = p.target();
+    let names: &[&str] = if target.is_some() {
+        target.as_slice()
     } else {
         &["StudentManager", "TaskManager", "RewardManager"]
     };
@@ -245,6 +284,10 @@ fn execute_groups(
         );
         code.insert(name, data);
     }
+    let methods = target.map(|name| {
+        &output["contracts"][format!("contracts/{name}.sol")][name]["evm"]["methodIdentifiers"]
+    });
+    ensure!(methods.is_none_or(Value::is_object), "缺少合约方法表");
     let mut cases = vec![];
     for (i, group) in groups.iter().enumerate() {
         let dir = root.join(format!("group-{i}"));
@@ -258,7 +301,9 @@ fn execute_groups(
             "--max-old-space-size=96",
             "chain.cjs",
         ]);
-        let input = serde_json::to_vec(&json!({"group":group,"code":code}))?;
+        let input = serde_json::to_vec(
+            &json!({"group":group,"code":code,"target":target,"methods":methods}),
+        )?;
         let mut out = job::run(
             cmd,
             &input,
@@ -346,6 +391,27 @@ mod tests {
     fn volatile_chain() -> Result<()> {
         let v = selftest()?;
         assert_eq!(v["passed"], true, "{v}");
+        let file: Value = serde_json::from_str(include_str!(
+            "../../../../judge/contract/Counter.tests.json"
+        ))?;
+        let groups: Vec<_> = file["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| json!({"name":t["name"],"steps":t["steps"]}).to_string())
+            .collect();
+        for (program, expected) in [(Program::Counter, true), (Program::CounterNoReset, false)] {
+            let result = run(program, &groups, 10, 512)?;
+            assert_eq!(
+                result["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["ok"] == true)
+                    .collect::<Vec<_>>(),
+                [true, true, true, expected]
+            );
+        }
         let invalid = run(Program::Invalid, &["deploy".into()], 10, 512)?;
         assert_eq!(invalid["build"]["status"], "编译错误");
         assert!(!workspace()?.exists());

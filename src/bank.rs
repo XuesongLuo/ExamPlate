@@ -91,6 +91,21 @@ const QUESTIONS: [&str; 18] = [
 ];
 const RUBRIC: [&str; 6] = ["题号", "评分项编号", "名称", "满分", "给分说明", "来源"];
 const FILES: [&str; 5] = ["题号", "相对路径", "权限", "初始源码", "默认打开"];
+const TESTS: [&str; 6] = [
+    "题号",
+    "目标合约",
+    "编译器版本",
+    "测试文件名",
+    "评分项编号",
+    "测试代码",
+];
+const CASES: [&str; 5] = ["题号", "评分项编号", "输入", "预期输出", "分值"];
+const EXTRAS: [(&str, &[&str]); 4] = [
+    ("评分项", &RUBRIC),
+    ("项目文件", &FILES),
+    ("合约测试", &TESTS),
+    ("测试用例", &CASES),
+];
 const ROSTER: [&str; 3] = ["班级", "学号", "姓名"];
 fn headers(kind: &str) -> Result<&'static [&'static str]> {
     match kind {
@@ -118,12 +133,24 @@ fn workbook(cols: &[&str]) -> std::result::Result<Vec<u8>, XlsxError> {
     }
     if cols.len() == 18 {
         sheet.set_name("试题")?;
-        for (title, headers) in [("评分项", &RUBRIC[..]), ("项目文件", &FILES[..])] {
+        for (title, headers) in EXTRAS {
             let tab = book.add_worksheet();
-            tab.set_name(title)?;
+            tab.set_name(title)?
+                .set_freeze_panes(1, 0)?
+                .set_row_height(0, 25)?;
             for (i, h) in headers.iter().enumerate() {
-                tab.set_column_width(i as u16, 24)?
-                    .write_string_with_format(0, i as u16, *h, &heading)?;
+                if title == "测试用例" && *h != "分值" {
+                    tab.set_column_format(i as u16, &text)?;
+                }
+                tab.set_column_width(
+                    i as u16,
+                    if matches!(*h, "输入" | "预期输出" | "测试代码") {
+                        42
+                    } else {
+                        24
+                    },
+                )?
+                .write_string_with_format(0, i as u16, *h, &heading)?;
             }
         }
     }
@@ -543,7 +570,21 @@ fn scale_rubric(code: &mut crate::coding::Code, points: i64) -> Result<()> {
             weight += r.points;
             let target =
                 ((weight * points + sum / 2) / sum).clamp(allocated + 1, points - n + i as i64 + 1);
-            r.points = target - allocated;
+            let next = target - allocated;
+            let mut cases: Vec<_> = code.test_cases.iter_mut().filter(|t| t.rule == i).collect();
+            let count = cases.len() as i64;
+            if next < count {
+                return Err("卷面分值不足，每个测试至少需要 0.01 分".into());
+            }
+            let (mut used, mut subtotal) = (0, 0);
+            for (j, t) in cases.iter_mut().enumerate() {
+                subtotal += t.points;
+                let end = ((subtotal * next + r.points / 2) / r.points)
+                    .clamp(used + 1, next - count + j as i64 + 1);
+                t.points = end - used;
+                used = end;
+            }
+            r.points = next;
             allocated = target;
         }
     }
@@ -853,7 +894,9 @@ fn read_extras(
     errors: &mut Vec<String>,
 ) -> Result<()> {
     let mut seen = HashSet::new();
-    for (title, cols) in [("评分项", &RUBRIC[..]), ("项目文件", &FILES[..])] {
+    let mut automatic = HashSet::new();
+    let mut rule_ids = std::collections::HashMap::<String, Vec<String>>::new();
+    for (title, cols) in EXTRAS {
         if !file.sheet_names().iter().any(|s| s == title) {
             continue;
         }
@@ -864,7 +907,11 @@ fn read_extras(
         let mut bytes = 0;
         while let Some(cell) = reader.next_cell().map_err(|_| "附表读取失败")? {
             let (i, j) = cell.get_position();
-            let text = Data::from(cell.get_value().clone()).to_string();
+            let value = Data::from(cell.get_value().clone());
+            if matches!(value, Data::Error(_)) {
+                errors.push(format!("{title} 第 {} 行：存在 Excel 错误值", i + 1));
+            }
+            let text = value.to_string();
             if text.is_empty() {
                 continue;
             }
@@ -892,21 +939,68 @@ fn read_extras(
             };
             if title == "评分项" {
                 if v[1].is_empty()
-                    || !seen.insert((v[0].clone(), v[1].clone()))
-                    || !matches!(v[5].as_str(), "人工" | "")
+                    || v[1].trim() != v[1]
+                    || !seen.insert((v[0].trim().to_owned(), v[1].clone()))
+                    || !matches!(v[5].as_str(), "人工" | "测试" | "自动" | "")
                 {
-                    errors.push(format!("{err}：请核对编号，当前仅支持人工评分"));
+                    errors.push(format!("{err}：请核对编号，来源可填人工或测试"));
                     continue;
                 }
                 let Ok(points) = cents(&v[3]) else {
                     errors.push(format!("{err}：分值错误"));
                     continue;
                 };
+                if matches!(v[5].as_str(), "测试" | "自动") {
+                    automatic.insert((v[0].trim().to_owned(), v[1].clone()));
+                }
+                rule_ids
+                    .entry(v[0].trim().to_owned())
+                    .or_default()
+                    .push(v[1].clone());
                 c.rubric.push(crate::coding::Criterion {
                     name: v[2].clone(),
                     guide: v[4].clone(),
                     public: false,
                     points,
+                });
+            } else if title == "测试用例" {
+                let Some(rule) = rule_ids
+                    .get(v[0].trim())
+                    .and_then(|ids| ids.iter().position(|id| id == v[1].trim()))
+                else {
+                    errors.push(format!("{err}：评分项编号不存在"));
+                    continue;
+                };
+                let Ok(points) = cents(v[4].trim()) else {
+                    errors.push(format!("{err}：分值须为正数，最多两位小数"));
+                    continue;
+                };
+                automatic.remove(&(v[0].trim().to_owned(), v[1].trim().to_owned()));
+                c.test_cases.push(crate::coding::TestCase {
+                    rule,
+                    input: v[2].clone(),
+                    expected: v[3].clone(),
+                    points,
+                });
+            } else if title == "合约测试" {
+                let rules: Vec<_> = v[4].split(',').map(|s| s.trim().to_owned()).collect();
+                if c.contract_test.is_some()
+                    || c.version != v[2]
+                    || rule_ids.get(v[0].trim()) != Some(&rules)
+                {
+                    errors.push(format!(
+                        "{err}：重复测试文件、编译器版本或评分项编号顺序与题目不符"
+                    ));
+                    continue;
+                }
+                for id in &rules {
+                    automatic.remove(&(v[0].trim().to_owned(), id.clone()));
+                }
+                c.contract_test = Some(crate::coding::ContractTest {
+                    target: v[1].clone(),
+                    filename: v[3].clone(),
+                    rules,
+                    source: v[5].clone(),
                 });
             } else {
                 if !matches!(v[2].as_str(), "只读" | "可编辑")
@@ -923,6 +1017,9 @@ fn read_extras(
                 });
             }
         }
+    }
+    for (code, id) in automatic {
+        errors.push(format!("题号 {code} 评分项 {id} 缺少测试"));
     }
     Ok(())
 }

@@ -16,6 +16,7 @@ __pycache__/
 *.exe
 *.zip
 *.xlsx
+!/question-bank/五语言判题示例.xlsx
 *.sqlite*
 exam.lock
 backups/

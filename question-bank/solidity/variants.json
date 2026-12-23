@@ -1,0 +1,38 @@
+{
+  "SOL-X009": [
+    ["b[i] = a[a.length - 1 - i]", "b[a.length - 1 - i] = a[i]"],
+    ["a.length - 1 - i", "a.length - i - 1"],
+    ["for (uint i = 0; i < a.length; ++i)\n            b[i] = a[a.length - 1 - i];", "uint i = a.length; while (i > 0) { --i; b[a.length - 1 - i] = a[i]; }"]
+  ],
+  "SOL-X010": [
+    ["require(i < a.length)", "require(a.length > i)"],
+    ["require(i < a.length);", "if (i >= a.length) revert();"]
+  ],
+  "SOL-X019": [
+    ["++freq[a[i]]", "freq[a[i]]++"],
+    ["++freq[a[i]]", "freq[a[i]] += 1"],
+    ["for (uint i = 0; i < a.length; ++i)\n            ++freq[a[i]];", "uint i; while (i < a.length) { freq[a[i]] += 1; i++; }"]
+  ],
+  "SOL-X020": [
+    ["++totals[msg.sender]", "totals[msg.sender]++"],
+    ["++totals[msg.sender]", "totals[msg.sender] += 1"],
+    ["require(!done[msg.sender][id]);", "if (done[msg.sender][id]) revert();"]
+  ],
+  "SOL-X029": [
+    ["n += 2", "n = n + 2"],
+    ["n = 0;", "delete n;"]
+  ],
+  "SOL-X030": [
+    ["uint k) Scale(k)", "uint factor_) Scale(factor_)"],
+    ["for (uint i = 0; i < a.length; ++i)", "for (uint i; i < a.length; i++)"]
+  ],
+  "SOL-X039": [
+    ["private data", "internal data"],
+    ["returns (uint) {\n        return data[id];", "returns (uint result) { result = data[id];"]
+  ],
+  "SOL-X040": [
+    ["++total", "total++"],
+    ["++total", "total += 1"],
+    ["IRule r = IRule(rule);\n        for (uint i = 0; i < a.length; ++i)\n            if (r.accept(a[i])) ++total;", "for (uint i; i < a.length; i++) { if (IRule(rule).accept(a[i])) total++; }"]
+  ]
+}

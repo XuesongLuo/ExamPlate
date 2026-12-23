@@ -30,6 +30,9 @@ fn check(ok: i32) -> Result<()> {
 }
 impl Job {
     pub(super) fn new(mib: usize) -> Result<Self> {
+        Self::limited(mib, 16)
+    }
+    fn limited(mib: usize, processes: u32) -> Result<Self> {
         // SAFETY: unnamed, non-inheritable handle. OwnedHandle is its only owner.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
         if raw.is_null() {
@@ -40,7 +43,7 @@ impl Job {
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             | JOB_OBJECT_LIMIT_JOB_MEMORY
             | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-        limits.BasicLimitInformation.ActiveProcessLimit = 16;
+        limits.BasicLimitInformation.ActiveProcessLimit = processes;
         limits.JobMemoryLimit = mib * 1024 * 1024;
         // SAFETY: the class, buffer type and length match and the handle is live.
         check(unsafe {
@@ -113,7 +116,11 @@ pub(super) struct Outcome {
     pub peak_bytes: Option<usize>,
     pub truncated: bool,
 }
-fn capture(mut stream: impl Read, flag: Arc<AtomicBool>) -> std::io::Result<(Vec<u8>, usize)> {
+fn capture(
+    mut stream: impl Read,
+    flag: Arc<AtomicBool>,
+    limit: usize,
+) -> std::io::Result<(Vec<u8>, usize)> {
     let mut buf = [0; 4096];
     let mut data = Vec::new();
     let mut count = 0usize;
@@ -123,14 +130,39 @@ fn capture(mut stream: impl Read, flag: Arc<AtomicBool>) -> std::io::Result<(Vec
             return Ok((data, count));
         }
         count = count.saturating_add(n);
-        data.extend_from_slice(&buf[..n.min(LIMIT - data.len())]);
-        if count > LIMIT {
+        data.extend_from_slice(&buf[..n.min(limit - data.len())]);
+        if count > limit {
             flag.store(true, Ordering::Release)
         }
     }
 }
 pub(super) fn run(cmd: Command, input: &[u8], timeout: Duration, mib: usize) -> Result<Outcome> {
     run_with(cmd, input, timeout, mib, None)
+}
+pub(super) fn student(
+    cmd: Command,
+    input: &[u8],
+    timeout: Duration,
+    mib: usize,
+) -> Result<Outcome> {
+    let out = execute(
+        cmd,
+        input,
+        timeout,
+        mib,
+        Mode::Normal,
+        None,
+        Limits {
+            input: LIMIT,
+            output: LIMIT,
+            processes: 1,
+        },
+    )?;
+    ensure!(
+        out.disk_error.is_none() && out.isolated,
+        "学生程序执行环境异常"
+    );
+    Ok(out)
 }
 pub(super) fn run_with(
     cmd: Command,
@@ -153,11 +185,76 @@ pub(super) fn controlled(
     mode: Mode,
     control: Option<&super::super::queue::Control>,
 ) -> Result<Outcome> {
+    execute(
+        cmd,
+        input,
+        timeout,
+        mib,
+        mode,
+        control,
+        Limits {
+            input: LIMIT,
+            output: LIMIT,
+            processes: 16,
+        },
+    )
+}
+// The compiler emits ABI, bytecode and the Solidity AST. Keep these off disk.
+pub(super) fn contract(
+    cmd: Command,
+    input: &[u8],
+    timeout: Duration,
+    mib: usize,
+    compiler: bool,
+) -> Result<Outcome> {
+    let limits = if compiler {
+        Limits {
+            input: 1024 * 1024,
+            output: 4 * 1024 * 1024,
+            processes: 1,
+        }
+    } else {
+        Limits {
+            input: 5 * 1024 * 1024,
+            output: LIMIT,
+            processes: 1,
+        }
+    };
+    let out = execute(cmd, input, timeout, mib, Mode::Normal, None, limits)?;
+    ensure!(out.status != "运行超时", "合约执行超时");
+    ensure!(out.status != "输出超限", "合约输出超限");
+    if !compiler && out.exit == Some(1) {
+        anyhow::bail!("测试脚本异常")
+    }
+    ensure!(
+        out.disk_error.is_none()
+            && out.isolated
+            && out.status == "正常退出"
+            && out.exit == Some(0)
+            && !out.truncated,
+        "合约执行受阻"
+    );
+    Ok(out)
+}
+struct Limits {
+    input: usize,
+    output: usize,
+    processes: u32,
+}
+fn execute(
+    cmd: Command,
+    input: &[u8],
+    timeout: Duration,
+    mib: usize,
+    mode: Mode,
+    control: Option<&super::super::queue::Control>,
+    limits: Limits,
+) -> Result<Outcome> {
     let dir = cmd.get_current_dir().context("缺少自检目录")?;
     disk::preflight(dir, mode)?;
     let work = dir.join("scratch");
-    ensure!(input.len() <= 16384, "用例输入超过 16 KiB");
-    let job = Job::new(mib).context("无法创建 Windows 作业对象")?;
+    ensure!(input.len() <= limits.input, "用例输入超限");
+    let job = Job::limited(mib, limits.processes).context("无法创建 Windows 作业对象")?;
     super::isolation::run(cmd, &job, control, |child| {
         if let Some(c) = control {
             c.running.store(true, Ordering::Release);
@@ -169,8 +266,8 @@ pub(super) fn controlled(
         let err = child.stderr;
         let a = flag.clone();
         let b = flag.clone();
-        let stdout = thread::spawn(move || capture(out, a));
-        let stderr = thread::spawn(move || capture(err, b));
+        let stdout = thread::spawn(move || capture(out, a, limits.output));
+        let stderr = thread::spawn(move || capture(err, b, LIMIT));
         let mut stdin = child.stdin;
         let bytes = input.to_owned();
         let writer = thread::spawn(move || stdin.write_all(&bytes));
@@ -266,7 +363,7 @@ mod tests {
         for n in [0, LIMIT, LIMIT + 1] {
             let flag = Arc::new(AtomicBool::new(false));
             let data = vec![b'a'; n];
-            let (bytes, count) = capture(data.as_slice(), flag.clone()).unwrap();
+            let (bytes, count) = capture(data.as_slice(), flag.clone(), LIMIT).unwrap();
             assert_eq!(count, n);
             assert_eq!(bytes.len(), n.min(LIMIT));
             assert_eq!(flag.load(Ordering::Acquire), n > LIMIT);

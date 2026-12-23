@@ -1,7 +1,7 @@
-//! No file, command, argument or source is accepted from an exam or HTTP request.
-//! Only these built-in fixtures are enabled during isolation validation.
+//! Archived submissions run only through fixed compilers and isolated case jobs.
 pub(crate) mod chain;
 mod cleanup;
+pub(crate) mod hardhat;
 pub(crate) mod local;
 pub(super) fn ready() -> Result<()> {
     cleanup::CHECKS.ready()
@@ -161,6 +161,7 @@ fn execute(
         builtin(lang, fixture)?,
         control,
         &Plan {
+            student: false,
             cases: if fixture == 1 { &INPUTS[..1] } else { &INPUTS },
             seconds: 3,
             memory: 512,
@@ -168,6 +169,7 @@ fn execute(
     )
 }
 struct Plan<'a> {
+    student: bool,
     cases: &'a [(&'a str, &'a str)],
     seconds: u64,
     memory: usize,
@@ -197,7 +199,7 @@ fn copy_classes(from: &Path, to: &Path) -> Result<()> {
 fn execute_plan(
     lang: &str,
     dir: &Path,
-    source: &'static str,
+    source: &str,
     control: Option<&super::queue::Control>,
     plan: &Plan<'_>,
 ) -> Result<Value> {
@@ -205,7 +207,11 @@ fn execute_plan(
         if let Some(c) = control {
             c.stage(stage)?;
         }
-        job::run_with(cmd, input, timeout, mib, control)
+        if plan.student && stage >= 3 {
+            job::student(cmd, input, timeout, mib)
+        } else {
+            job::run_with(cmd, input, timeout, mib, control)
+        }
     };
     let sol = lang == "solidity";
     let build_dir = dir.join("compile");
@@ -288,12 +294,20 @@ fn execute_plan(
         let mut cmd = match lang {
             "java" => {
                 let mut c = tool(&["java"], &work)?;
-                c.args(["-Xmx96m", "-XX:+UseSerialGC", "-cp", ".", "Main"]);
+                c.args([
+                    "-Xmx96m",
+                    "-XX:+UseSerialGC",
+                    "-Dfile.encoding=UTF-8",
+                    "-Dstdout.encoding=UTF-8",
+                    "-cp",
+                    ".",
+                    "Main",
+                ]);
                 c
             }
             "python" => {
                 let mut c = tool(&["python", "python3"], &work)?;
-                c.args(["-I", "-S", "main.py"]);
+                c.args(["-I", "-S", "-X", "utf8", "main.py"]);
                 c
             }
             _ => Command::new(work.join("probe.exe")),

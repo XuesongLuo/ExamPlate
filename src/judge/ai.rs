@@ -151,17 +151,17 @@ async fn run(pool: &SqlitePool, job: i64) -> Result<Value> {
     let _guard = BUSY
         .try_lock()
         .context("其他 AI 任务正在进行，请稍后重试")?;
-    let w:Work=sqlx::query_as("SELECT i.private_json question,s.value raw,c.digest,c.scores,c.details,a.student_no,a.name,a.class_name
- FROM ai_candidates c JOIN attempts a ON a.id=c.attempt
+    let w:Work=sqlx::query_as(concat!(include_str!("candidates.sql"),"SELECT i.private_json question,s.value raw,c.digest,c.scores,c.details,a.student_no,a.name,a.class_name
+ FROM candidates c JOIN attempts a ON a.id=c.attempt
  JOIN exam_items i ON i.exam_id=c.exam_id AND i.item_id=c.item_id
- JOIN snapshots s ON s.attempt_id=c.attempt AND s.item_id=c.item_id WHERE c.id=?")
- .bind(job).fetch_optional(pool).await?.context("仅可复核当前轮未通过计分用例、尚未确认且没有 AI 建议的答卷")?;
+ JOIN snapshots s ON s.attempt_id=c.attempt AND s.item_id=c.item_id WHERE c.id=?"))
+ .bind(job).fetch_optional(pool).await?.context("仅可复核当前轮未通过计分用例、未经教师确认且没有 AI 建议的答卷")?;
     let key = key().context("教师机未设置 DEEPSEEK_API_KEY")?;
     let (payload, bounds) = request(&w)?;
     // No connection or transaction is held while waiting for the provider.
     let body = call(&key, &payload).await?;
     let values = validate(&body, &bounds).context("AI 建议格式或分值不合规，已保留原判题结果")?;
-    let saved=sqlx::query("INSERT INTO ai_reviews(job,model,advice) SELECT id,?,? FROM ai_candidates WHERE id=? AND digest=? ON CONFLICT DO NOTHING")
+    let saved=sqlx::query(concat!(include_str!("candidates.sql"),"INSERT INTO ai_reviews(job,model,advice) SELECT id,?,? FROM candidates WHERE id=? AND digest=? ON CONFLICT DO NOTHING"))
  .bind(MODEL).bind(serde_json::to_string(&values)?).bind(job).bind(&w.digest).execute(pool).await?;
     ensure!(
         saved.rows_affected() == 1,

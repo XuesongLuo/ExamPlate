@@ -2,15 +2,21 @@
 use super::*;
 use crate::backup::studio::{
     ENGINE_LOCK,
-    engine::{chain, local as engine},
+    engine::{chain, hardhat, local as engine},
 };
 
 enum Program {
+    Submission(String),
     Ordinary(engine::Trusted),
     Contract(chain::Program),
+    Script(String),
 }
 fn select(q: &Code, text: &str) -> Result<Option<Program>> {
-    if q.language == "Solidity" {
+    if !q.test_cases.is_empty() {
+        Ok(Some(Program::Submission(text.to_owned())))
+    } else if q.language == "Solidity" && q.contract_test.is_some() {
+        Ok(Some(Program::Script(text.to_owned())))
+    } else if q.language == "Solidity" {
         Ok(chain::select(q, text)?.map(Program::Contract))
     } else {
         Ok(engine::select(&q.language, text)?.map(Program::Ordinary))
@@ -182,14 +188,19 @@ async fn process(pool: SqlitePool, id: i64, job: i64) -> Result<Value> {
     let expected = c.environment.clone();
     let (seconds, memory) = (c.seconds, c.memory);
     let inputs = c.cases.iter().map(|x| x.input.clone()).collect::<Vec<_>>();
+    let frozen = q.clone();
     let output = tokio::task::spawn_blocking(move || -> Result<Value> {
         ensure!(
             engine::environment(&lang)? == expected,
             "执行环境与冻结版本不一致"
         );
         let result = match program {
+            Program::Submission(text) => {
+                engine::submission(&lang, &text, &inputs, seconds, memory)?
+            }
             Program::Ordinary(p) => engine::run(p, &inputs, seconds, memory)?,
             Program::Contract(p) => chain::run(p, &inputs, seconds, memory)?,
+            Program::Script(text) => hardhat::run(&frozen, &text, seconds, memory)?,
         };
         ensure!(
             engine::environment(&lang)? == expected,
@@ -205,6 +216,12 @@ async fn process(pool: SqlitePool, id: i64, job: i64) -> Result<Value> {
         Err(e) => {
             let reason = if e.to_string().contains("版本") {
                 "运行环境版本变化，请重新核对"
+            } else if e.to_string().contains("合约执行超时") {
+                "合约编译或测试超时，请检查循环和耗时操作"
+            } else if e.to_string().contains("合约输出超限") {
+                "合约编译或测试输出超出限制"
+            } else if e.to_string().contains("测试脚本异常") {
+                "测试脚本未正常完成，请核对依赖、评分项编号和合约接口"
             } else {
                 "执行受阻，请检查隔离、工具链、磁盘及临时目录清理状态"
             };
@@ -233,13 +250,34 @@ async fn process(pool: SqlitePool, id: i64, job: i64) -> Result<Value> {
     )
     .bind(evaluation.state)
     .bind(json!(evaluation.details).to_string())
-    .bind(evaluation.scores.map(|x| json!(x).to_string()))
+    .bind(evaluation.scores.as_ref().map(|x| json!(x).to_string()))
     .bind(job)
     .bind(id)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     ensure!(n == 1, "任务已被其他窗口处理，请刷新");
+    // Only the first complete local result may initialize an untouched grade.
+    // Rejudges, teacher changes, drafts and historical marks remain intact.
+    if q.automated()
+        && let (Some(a), Some(scores)) = (attempt, &evaluation.scores)
+    {
+        let total = scores
+            .iter()
+            .copied()
+            .sum::<Option<i64>>()
+            .context("脚本评分不完整")?;
+        let encoded = json!(scores).to_string();
+        let written=sqlx::query("UPDATE grades SET status='已确认',scores=?,total=?,version=version+1
+            WHERE attempt_id=? AND item_id=? AND version=0 AND status='待阅' AND total IS NULL
+            AND comment='' AND notes='[]' AND NOT EXISTS(SELECT 1 FROM json_each(grades.scores) WHERE value IS NOT NULL)")
+            .bind(&encoded).bind(total).bind(a).bind(&item).execute(&mut *tx).await?;
+        if written.rows_affected() == 1 {
+            sqlx::query("INSERT INTO audit_log(exam_id,attempt_id,item_id,action,details) VALUES(?,?,?,?,?)")
+                .bind(exam).bind(a).bind(&item).bind(if q.contract_test.is_some(){"Hardhat 判分"}else{"输入输出判分"}).bind(json!({"version":id,"job":job,"scores":scores,"total":total}).to_string())
+                .execute(&mut *tx).await?;
+        }
+    }
     if reference && evaluation.state == "已完成" {
         sqlx::query("UPDATE judge_versions SET verified=1 WHERE id=?")
             .bind(id)

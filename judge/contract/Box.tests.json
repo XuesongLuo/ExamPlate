@@ -1,0 +1,22 @@
+{
+  "tests": [
+    {"rule":1,"points":1,"name":"初始值为零","steps":[
+      {"op":"read","method":"value()","equals":0}
+    ]},
+    {"rule":1,"points":1.5,"name":"写入上界后允许覆盖","steps":[
+      {"op":"send","method":"set(uint256)","args":[100]},
+      {"op":"read","method":"value()","equals":100},
+      {"op":"send","method":"set(uint256)","args":[7]},
+      {"op":"read","method":"value()","equals":7}
+    ]},
+    {"rule":1,"points":1,"name":"记录调用者和写入值","steps":[
+      {"op":"send","method":"set(uint256)","args":[7]},
+      {"op":"event","method":"Updated(address,uint256)","args":["$sender",7]}
+    ]},
+    {"rule":1,"points":1.5,"name":"超过上界回滚后仍为 7","steps":[
+      {"op":"send","method":"set(uint256)","args":[7]},
+      {"op":"revert","method":"set(uint256)","args":[101]},
+      {"op":"read","method":"value()","equals":7}
+    ]}
+  ]
+}

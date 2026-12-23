@@ -9,6 +9,7 @@ type Grade={version:number,status:string,comment:string,scores:string,notes:stri
 type Item={ai_advice:string|null,suggestion:string|null,judge_state:string|null,judge_version:number|null,private_json:string,public_json:string,value:string,item_id:string,digest:string,answered:boolean,grade:Grade}
 type Paper={student:{id:number,name:string,class_name:string,student_no:string},items:Item[],total:number|null}
 type AuditEvent={action:string,details:string,created:number,attempt_id:number,item_id:string}
+const staticAction='Solidity 静态判分'
 const exams=ref<{id:number,title:string,status:string}[]>([]),exam=ref(0),papers=ref<Paper[]>([]),events=ref<AuditEvent[]>([]),absent=ref<{student_no:string,name:string}[]>([])
 const group=ref(''),filter=ref(''),anonymous=ref(false),question=ref(0),index=ref(0)
 const error=ref(''),busy=ref(false),message=ref(''),fileId=ref(''),view=ref('差异')
@@ -28,6 +29,12 @@ const list=computed(()=>all.value.filter(p=>{
 }))
 const paper=computed(()=>list.value[index.value])
 const item=computed(()=>paper.value?.items[question.value])
+const solidityEvents=computed(()=>events.value.filter(e=>e.action===staticAction))
+const staticDetail=computed(()=>{
+ const e=solidityEvents.value.find(e=>e.attempt_id===paper.value?.student.id&&e.item_id===item.value?.item_id)
+ if(!e)return ''
+ try{return String(JSON.parse(e.details).description??'')}catch{return ''}
+})
 const q=computed(()=>item.value?JSON.parse(item.value.private_json):{})
 const code=computed<Code|undefined>(()=>item.value?JSON.parse(item.value.public_json).coding:undefined)
 type Ai={rule:number,cents:number,reason:string}
@@ -231,7 +238,8 @@ async function save(status:string,next=false){
   </section>
   <section>
    <b>{{item.grade.status}} · 合计 {{(scores.reduce<number>((n,v)=>n+Math.round(Number(v||0)*100),0)/100)}} 分</b>
-   <p v-if="item.judge_state">用例版本 #{{item.judge_version}} · {{item.judge_state}}。建议分不计入总分，须逐项核对。</p>
+   <p v-if="staticDetail">初判记录　{{staticDetail}}</p>
+   <p v-if="item.judge_state">用例版本 #{{item.judge_version}} · {{item.judge_state}}。{{(q.coding?.contract_test||q.coding?.test_cases?.length)?'首次判题会登记未阅答卷的分数，重判保留已有成绩。':'建议分不计入总分，须逐项核对。'}}</p>
    <label v-for="(r,i) in rules" :key="i">{{r.name}} / {{r.points/100}} 分
     <button type="button" class="alt" v-if="advice[i]!=null" @click.prevent="scores[i]=Number(advice[i])/100">采用建议 {{Number(advice[i])/100}} 分</button>
     <template v-if="ai[i]">

@@ -7,6 +7,10 @@
     "test:order": "node tests/order.mjs",
     "test:draw": "node tests/smoke.mjs --draw",
     "test:judge": "node tests/judge.mjs",
+    "test:mixed-judge": "node tests/mixed-judge.mjs",
+    "test:solidity-practice": "node tests/solidity-practice.mjs && node tests/solidity-practice.mjs --faults",
+    "test:solidity-workbooks": "node judge/contract/test-workbooks.mjs",
+    "test:solidity-chain": "node tests/chain-receipts.mjs && node judge/contract/test-plan.cjs && node question-bank/solidity/check-practice.mjs",
     "test:browser": "playwright install chromium"
   },
   "devDependencies": {

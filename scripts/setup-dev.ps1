@@ -10,6 +10,8 @@ try {
     if ([int](node -p "process.versions.node.split('.')[0]") -lt 24) {throw 'Node.js 24 or newer required'}
     npm.cmd ci --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) {throw 'Test dependency install failed'}
+    npm.cmd --prefix judge/contract ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) {throw 'Hardhat worker dependency install failed'}
     if ($WithBrowser) {
         npm.cmd run test:browser
         if ($LASTEXITCODE -ne 0) {throw 'Chromium install failed'}

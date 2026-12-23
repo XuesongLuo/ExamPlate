@@ -11,6 +11,7 @@ const Zip=require('jszip')
 let exam,manual,automatic,paperId
 const headers={'content-type':'application/json'}
 const source='\t// 中文\n\ncontract Student {}\n'
+const privateTest="const teacherOnly: string = '秘密测试';\nthrow new Error(teacherOnly)"
 const delta=(files,active='f3')=>({kind:'project',active_file_id:active,open_file_ids:['f1','f3','f4','f5'],files:Object.entries(files).map(([file_id,source])=>({file_id,source}))})
 const stamp=(rev,answers)=>({request_id:crypto.randomUUID(),base_revision:rev,current_item_id:'Q01',changes:Object.entries(answers).map(([item_id,value])=>({item_id,value,flagged:false}))})
 export async function marking({admin,student,db,round,info}){
@@ -70,6 +71,7 @@ export async function marking({admin,student,db,round,info}){
   rubric.map((r,i)=>['XLS01','R'+i,r.name,r.points/100,r.guide,'人工']),
   files.map(f=>['XLS01',f.path,f.editable?'可编辑':'只读',f.source,f.default_open?'是':'否'])
  ]
+ if(!process.env.EXAMPLATE_PREVIOUS)tabs.push([['XLS01','Student','0.8.20','Student.test.ts','R0,R1,R2',privateTest]])
  for(const [i,rows] of tabs.entries()){
   const name='xl/worksheets/sheet'+(i+1)+'.xml'
   const xml=await workbook.file(name).async('string')
@@ -82,6 +84,10 @@ export async function marking({admin,student,db,round,info}){
  assert.deepEqual(result.errors,[])
  assert.equal(result.rows[0].coding.files.length,5)
  assert.equal(result.rows[0].coding.rubric.length,3)
+ if(!process.env.EXAMPLATE_PREVIOUS){
+  assert.equal(result.rows[0].coding.contract_test.source,privateTest)
+  coding.contract_test=result.rows[0].coding.contract_test
+ }
  await upload('confirm')
  console.log('代码题模板、评分项和项目文件 XLSX 预览及导入通过')
  const entry=(code,config)=>({cells:[code,'链','编程','项目练习','','','','','参考实现','10','秘密'],update:false,enabled:true,coding:config})
@@ -261,6 +267,11 @@ export async function judge(binary,admin){
  const ok=async r=>{const res=await r;assert.ok(res.ok);return res.json()}
  const review=()=>ok(teacher('exams/'+exam+'/review'))
  const report=await review()
+ if(!process.env.EXAMPLATE_PREVIOUS){
+  const test=JSON.parse(report.papers[0].items[0].private_json).coding.contract_test
+  assert.equal(test.filename,'Student.test.ts')
+  assert.equal(test.source,privateTest)
+ }
  const first=report.papers[0],second=report.papers[1]
  assert.equal(first.total,null)
  assert.equal(first.items[1].grade.total,200)

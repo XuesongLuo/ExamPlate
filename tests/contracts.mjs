@@ -13,6 +13,7 @@ const exe=offline?binary:join(root,'ExamJudge.exe')
 const work=join(dirname(exe),'ExamJudgeData','solidity-work-v1')
 const text=name=>readFileSync('judge/contract/'+name,'utf8').replaceAll('\r\n','\n')
 const ref=JSON.parse(text('reference.json')),fixed=JSON.parse(text('readonly.json')),box=text('Box.sol')
+const plan=JSON.parse(text('Box.tests.json'))
 const key='contracts/StudentManager.sol'
 const missing={...ref,[key]:ref[key].replace('require(msg.sender==reward);','')}
 const invalid={...ref,[key]:'pragma solidity ^0.8.20; contract StudentManager { uint x = ; }'}
@@ -42,8 +43,9 @@ try{
  const items=(await admin('library')).bank.map(x=>x.q).sort((a,b)=>a.code.localeCompare(b.code))
  const paper=await admin('papers',{title:'合约部署与断言',items})
  const {id:exam}=await admin('exams',{title:'Solidity 本地链 · 合成答卷',paper_id:paper.id,classes:['演示班'],minutes:30})
- for(const [i,names] of [['storage'],groups].entries()){
-  const cases=names.map((input,rule)=>({input,expected:'PASS',public:false,rule,points:i?points[rule]:500}))
+ for(const [i,names] of [[],groups].entries()){
+  const cases=i?names.map((input,rule)=>({input,expected:'PASS',public:false,rule,points:points[rule]})):
+   plan.tests.map(({rule,points,name,steps})=>({input:JSON.stringify({name,steps}),expected:'PASS',public:false,rule:rule-1,points:Math.round(points*100)}))
   await admin('cases',{exam,item:'Q0'+(i+1),config:{image:'a'.repeat(64),memory:512,seconds:10,cases}})
  }
  for(const op of ['publish','start'])await admin('exams/'+exam+'/'+op,{})
@@ -57,6 +59,7 @@ try{
   const project={kind:'project',active_file_id:'f3',open_file_ids:['f3'],files:Object.values(value).map((source,k)=>({file_id:'f'+(k+3),source}))}
   const changes=[{item_id:'Q02',value:project,flagged:false}]
   if(i===0)changes.push({item_id:'Q01',value:box,flagged:false})
+  if(i===1)changes.push({item_id:'Q01',value:box.replace('require(next <= 100, "limit");',''),flagged:false})
   const submitted=await fetch(student+'/api/submit',{method:'POST',headers,body:JSON.stringify({base_revision:0,request_id:crypto.randomUUID(),current_item_id:'Q01',changes})})
   assert.ok(submitted.ok,await submitted.text())
  }
@@ -72,20 +75,27 @@ try{
  await page.goto(teacher)
  const click=name=>page.getByRole('button',{name,exact:true}).click()
  await click('判题')
+ await click('新建用例版本')
+ await page.locator('input[type=file][accept=".json"]').setInputFiles('judge/contract/Box.tests.json')
+ await page.getByText(/已载入 4 个测试，共 5 分/).waitFor()
+ await click('取消')
  for(const i of [0,1]){
   if(i)await page.getByLabel('判题题目').selectOption({index:i})
   await click('开始本机判题')
   await page.getByText(/本轮结束/).or(page.getByRole('alert')).first().waitFor({timeout:300000})
   const status=await page.locator('[role=status],[role=alert]').allTextContents()
-  assert.match(status.join(' '),i?/完成 5 份，跳过 1 份/:/完成 1 份，跳过 0 份/)
+  assert.match(status.join(' '),i?/完成 5 份，跳过 1 份/:/完成 2 份，跳过 0 份/)
   assert.ok(!existsSync(work))
   const id=(await api('judge')).versions.find(v=>v[2]==='Q0'+(i+1))[0]
   const {jobs}=await api('judge/'+id)
   const job=n=>jobs.find(j=>j.student==='000'+n)
   if(!i){
    assert.deepEqual(job(1).scores,[500])
-   assert.match(job(1).details[0].detail,/回滚后仍为 7/)
-   console.log('单合约写入、读取、事件与回滚通过')
+   assert.match(job(1).details[3].detail,/回滚后仍为 7/)
+   assert.deepEqual(job(2).scores,[350])
+   assert.deepEqual(job(2).details.map(d=>d.awarded),[100,150,100,0])
+   assert.match(job(2).details[3].detail,/应回滚却成功/)
+   console.log('单合约测试文件导入、满分 5 分及部分分 3.5 分通过')
   }else{
    const scores=[1,2,3,4].map(n=>{
     const j=job(n)

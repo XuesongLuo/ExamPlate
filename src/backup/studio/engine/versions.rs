@@ -165,28 +165,37 @@ pub(in crate::backup::studio) fn capture(
             );
         }
     }
-    let engine = digest(concat!(
-        env!("CARGO_PKG_VERSION"),
-        include_str!("../engine.rs"),
-        include_str!("job.rs"),
-        include_str!("local.rs"),
-        include_str!("chain.rs"),
-        include_str!("chain.cjs"),
-        include_str!("../../../../judge/contract/reference.json"),
-        include_str!("../../../../judge/contract/readonly.json"),
-        include_str!("../../../../judge/contract/Box.sol"),
-        include_str!("../../../judge/local.rs"),
-        include_str!("stage.rs"),
-        include_str!("portable.rs"),
-        include_str!("isolation.rs"),
-        include_str!("disk.rs"),
-        include_str!("cleanup.rs"),
-        include_str!("../environment.rs"),
-        include_str!("../../../judge.rs")
-    ));
+    static ENGINE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        digest(concat!(
+            env!("CARGO_PKG_VERSION"),
+            include_str!("../engine.rs"),
+            include_str!("job.rs"),
+            include_str!("local.rs"),
+            include_str!("chain.rs"),
+            include_str!("chain.cjs"),
+            include_str!("hardhat.rs"),
+            include_str!("../../../../judge/contract/package-lock.json"),
+            include_str!("../../../../judge/contract/node_modules/solc/soljson.js"),
+            include_str!("../../../../judge/contract/node_modules/hardhat/package.json"),
+            include_str!(concat!(env!("OUT_DIR"), "/hardhat-worker.cjs")),
+            include_str!("../../../../judge/contract/reference.json"),
+            include_str!("../../../../judge/contract/readonly.json"),
+            include_str!("../../../../judge/contract/Box.sol"),
+            include_str!("../../../../judge/contract/Counter.sol"),
+            include_str!("../../../judge/plan.rs"),
+            include_str!("../../../judge/local.rs"),
+            include_str!("stage.rs"),
+            include_str!("portable.rs"),
+            include_str!("isolation.rs"),
+            include_str!("disk.rs"),
+            include_str!("cleanup.rs"),
+            include_str!("../environment.rs"),
+            include_str!("../../../judge.rs")
+        ))
+    });
     Ok(Manifest {
         schema: 1,
-        engine,
+        engine: ENGINE.clone(),
         host: machine()?,
         tasks,
         tools,
